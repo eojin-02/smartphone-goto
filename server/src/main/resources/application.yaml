@@ -1,0 +1,13 @@
+spring:
+  application.name: goto-server
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/goto}
+    username: ${DB_USER:goto}
+    password: ${DB_PASS:goto}
+  sql.init.mode: always
+  servlet.multipart:
+    max-file-size: 200MB
+    max-request-size: 200MB
+server.tomcat.max-swallow-size: 200MB
+goto.storage: ${GOTO_STORAGE:./data}
+logging.level.com.skygoto: DEBUG
