@@ -31,6 +31,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.code.gson:gson:2.12.1")
     val compose = platform("androidx.compose:compose-bom:2025.10.00")
     implementation(compose)
     implementation("androidx.compose.material3:material3")
