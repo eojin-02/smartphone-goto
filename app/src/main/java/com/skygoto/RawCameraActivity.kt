@@ -43,6 +43,11 @@ class RawCameraActivity : Activity() {
     private lateinit var iso: EditText
     private lateinit var seconds: EditText
     private lateinit var count: EditText
+    private lateinit var options: CameraOptions
+    private val prior by lazy { ShotSettings.read(this) }
+    private lateinit var saveButton: Button
+    private lateinit var resetButton: Button
+    private var demoMode = false
     private var active: CameraRun? = null
     private var resumed = false
     private var asked = false
@@ -69,6 +74,7 @@ class RawCameraActivity : Activity() {
             setOnClickListener { action() }
             panel.addView(this)
         }
+        panel.setBackgroundColor(0xff0c1626.toInt())
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
         preview = SurfaceView(this)
@@ -76,9 +82,33 @@ class RawCameraActivity : Activity() {
         status = label("화면을 벗어나면 연속 촬영이 종료됩니다.")
         iso = field("ISO", "800")
         seconds = field("노출 시간 (초)", "10")
-        count = field("촬영 장수 (1~100)", "1")
-        start = button("RAW 촬영 시작") { active?.begin() }
-        stop = button("현재 사진 저장 후 중지") {
+        count = field("촬영 장수 (1~100)", prior?.frames?.toString() ?: "1")
+        prior?.let { iso.setText(it.iso.toString()); seconds.setText(it.seconds.toString()) }
+        options = CameraOptions(panel)
+        options.onFormat = { closeRun(); connect() }
+        options.onChange = { active?.refresh() }
+        label("설정 저장 후 관측 탭에서 가상 촬영에 사용하세요. 배율·색감·초점·해상도는 실기 전용입니다.")
+        saveButton = button("설정 저장") {
+            val config = readSettings()
+            if (config != null) {
+                config.save(this)
+                android.app.AlertDialog.Builder(this).setTitle("촬영 설정 저장 완료")
+                    .setMessage("가상 촬영 · " + config.summary(true) + "\n" + options.describe())
+                    .setPositiveButton("확인", null).show()
+            }
+        }
+        resetButton = button("설정 초기화") {
+            ShotSettings.prefs(this).edit().clear().apply()
+            recreate()
+        }
+        start = button("촬영 시작") {
+            val config = readSettings()
+            if (config != null) android.app.AlertDialog.Builder(this).setTitle("실제 촬영 확인")
+                .setMessage(config.summary(false) + "\n" + options.describe())
+                .setPositiveButton("시작") { _, _ -> active?.begin() }
+                .setNegativeButton("취소", null).show()
+        }
+        stop = button("타이머 취소 / 현재 사진 저장 후 중지") {
             active?.stopping?.set(true)
             stop.isEnabled = false
         }
@@ -92,7 +122,25 @@ class RawCameraActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
+    private fun readSettings(): ShotSettings? {
+        val config = ShotSettings(seconds.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0,
+            iso.text.toString().toIntOrNull() ?: 0, count.text.toString().toIntOrNull() ?: 0,
+            options.delay(), options.labels())
+        val cam = active
+        if (!config.valid() || (!demoMode && (cam == null || !cam.sensitivity.contains(config.iso) ||
+                (config.seconds * 1e9).toLong() !in cam.times))) {
+            Toast.makeText(this, "노출·ISO 지원 범위와 장수(1~100)를 확인하세요.", Toast.LENGTH_LONG).show()
+            return null
+        }
+        return config
+    }
+
     private fun controls(ready: Boolean, busy: Boolean) {
+        start.text = if (busy) "촬영 중" else "촬영 시작"
+        saveButton.isEnabled = !busy && (ready || demoMode)
+        resetButton.isEnabled = !busy
+        options.enable(ready && !busy)
+        if (!busy && options.ready) options.allowFormat()
         start.isEnabled = ready && !busy
         stop.isEnabled = busy
         listOf(iso, seconds, count).forEach { it.isEnabled = !busy }
@@ -128,31 +176,38 @@ class RawCameraActivity : Activity() {
                 if (CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps ||
                     CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR !in caps) continue
                 val map = c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP] ?: continue
-                val raw = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height } ?: continue
+                if (map.getOutputSizes(ImageFormat.RAW_SENSOR).isNullOrEmpty()) continue
                 val size = map.getOutputSizes(SurfaceHolder::class.java)?.filter { it.width <= 1920 && it.height <= 1080 }
                     ?.maxByOrNull { it.width * it.height } ?: continue
                 val sensitivity = c[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE] ?: continue
                 val times = c[CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE] ?: continue
                 val maxTime = minOf(times.upper, c[CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION] ?: times.upper)
-                info.text = "후면 #$id · RAW $raw · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초"
-                iso.setText(sensitivity.clamp(800).toString())
-                seconds.setText(java.math.BigDecimal.valueOf(10_000_000_000L.coerceIn(times.lower, maxTime), 9)
+                val first = !options.ready
+                val output = options.configure(c, map)
+                info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초"
+                if (first) iso.setText(sensitivity.clamp(prior?.iso ?: 800).toString())
+                if (first) seconds.setText(java.math.BigDecimal.valueOf(((prior?.seconds ?: 10.0) * 1e9).toLong().coerceIn(times.lower, maxTime), 9)
                     .stripTrailingZeros().toPlainString())
                 preview.holder.setFixedSize(size.width, size.height)
                 preview.layoutParams = LinearLayout.LayoutParams((preview.layoutParams.height * size.height) / size.width,
                     preview.layoutParams.height).apply { gravity = Gravity.CENTER_HORIZONTAL }
-                val run = CameraRun(c, raw, sensitivity, times.lower..maxTime)
+                val run = CameraRun(c, output, sensitivity, times.lower..maxTime)
                 active = run
                 manager.openCamera(id, run.callback, run.handler)
                 return
             }
+            demoMode = true
+            saveButton.isEnabled = true
+            if (prior == null) count.setText("18")
+            options.demo()
+            iso.isEnabled = true; seconds.isEnabled = true; count.isEnabled = true
             info.text = "RAW와 수동 노출을 함께 지원하는 후면 카메라가 없습니다. 실제 기기에서 확인하세요."
         } catch (e: Exception) { closeRun(); status.text = "연결 실패: ${e.message}" }
     }
 
-    private inner class CameraRun(val c: CameraCharacteristics, raw: android.util.Size,
+    private inner class CameraRun(val c: CameraCharacteristics, val output: Output,
         val sensitivity: android.util.Range<Int>, val times: LongRange) {
-        val reader = ImageReader.newInstance(raw.width, raw.height, ImageFormat.RAW_SENSOR, 2)
+        val reader = ImageReader.newInstance(output.size.width, output.size.height, output.format, 2)
         val thread = HandlerThread("DngCapture").apply { start() }
         val handler = Handler(thread.looper)
         val stopping = AtomicBoolean()
@@ -165,6 +220,25 @@ class RawCameraActivity : Activity() {
         var total = 0
         var exposure = 0L
         var gain = 0
+        var settings = options.values()
+        fun refresh() {
+            val current = options.values()
+            handler.post {
+                if (closed) return@post
+                val cam = device ?: return@post
+                val stream = session ?: return@post
+                try {
+                    val b = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    b.addTarget(preview.holder.surface)
+                    current.applyTo(b, c)
+                    stream.setRepeatingRequest(b.build(), null, handler)
+                    if (current.focus == CaptureRequest.CONTROL_AF_MODE_AUTO) {
+                        b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                        stream.capture(b.build(), null, handler)
+                    }
+                } catch (e: Exception) { fail("미리보기 설정 실패: ${e.message}") }
+            }
+        }
         val timeout = Runnable { fail("촬영 응답 시간 초과") }
 
         fun ui(action: () -> Unit) = runOnUiThread { if (active === this && !closed) action() }
@@ -195,10 +269,10 @@ class RawCameraActivity : Activity() {
                             image?.close()
                             image = next
                             saveIfReady()
-                        } catch (e: Exception) { fail("RAW 수신 실패: ${e.message}") }
+                        } catch (e: Exception) { fail("사진 수신 실패: ${e.message}") }
                     }, handler)
                     camera.createCaptureSession(listOf(surface, reader.surface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigureFailed(s: CameraCaptureSession) = fail("미리보기와 RAW 동시 설정 실패")
+                        override fun onConfigureFailed(s: CameraCaptureSession) = fail("이 해상도에서 미리보기 불가 · 다른 해상도를 선택하세요")
                         override fun onConfigured(s: CameraCaptureSession) {
                             if (closed) { s.close(); return }
                             session = s
@@ -206,7 +280,7 @@ class RawCameraActivity : Activity() {
                                 val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                                 request.addTarget(surface)
                                 s.setRepeatingRequest(request.build(), null, handler)
-                                ui { controls(true, false); status.text = "저장 위치 · Pictures/SkyGoTo" }
+                                ui { refresh(); controls(true, false); status.text = "저장 위치 · Pictures/SkyGoTo" }
                             } catch (e: Exception) { fail("미리보기 실패: ${e.message}") }
                         }
                     }, handler)
@@ -221,23 +295,44 @@ class RawCameraActivity : Activity() {
                 status.text = "지원 범위 안의 ISO, 노출 시간과 1~100 사이의 장수를 입력하세요."
                 return
             }
+            val config = readSettings() ?: return
+            config.save(this@RawCameraActivity)
             controls(true, true)
             stopping.set(false)
+            val selected = options.values()
+            val delay = options.delay()
             handler.post {
                 gain = g
                 exposure = ns
                 total = n
                 saved = 0
-                capture()
+                settings = selected
+                countdown(delay)
+            }
+        }
+
+        fun countdown(left: Int) {
+            if (closed) return
+            if (stopping.get()) {
+                ui { controls(true, false); status.text = "타이머 취소됨" }
+            } else if (left == 0) capture()
+            else {
+                ui { status.text = "촬영까지 ${left}초"; start.text = "${left}초 후 촬영" }
+                handler.postDelayed({ countdown(left - 1) }, 1000)
             }
         }
 
         fun capture() {
             if (closed) return
             try {
-                ui { status.text = "촬영 중 ${saved + 1}/$total · 화면을 유지하세요." }
+                ui { start.text = "촬영 중"; status.text = "촬영 중 ${saved + 1}/$total · 화면을 유지하세요." }
                 val request = checkNotNull(device).createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 request.addTarget(reader.surface)
+                settings.applyTo(request, c)
+                if (output.jpeg) {
+                    request.set(CaptureRequest.JPEG_ORIENTATION, c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0)
+                    request.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
+                }
                 request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                 request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
                 request.set(CaptureRequest.SENSOR_SENSITIVITY, gain)
@@ -260,20 +355,30 @@ class RawCameraActivity : Activity() {
             handler.removeCallbacks(timeout)
             image = null
             metadata = null
-            val name = "Sky_${System.currentTimeMillis()}_${saved + 1}.dng"
+            val name = "Sky_${System.currentTimeMillis()}_${saved + 1}." + if (output.jpeg) "jpg" else "dng"
             var channels = ""
             try {
                 pic.use {
                     check(it.timestamp == result[CaptureResult.SENSOR_TIMESTAMP]) { "센서 시간 불일치" }
                     val data = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                        put(MediaStore.Images.Media.MIME_TYPE, if (output.jpeg) "image/jpeg" else "image/x-adobe-dng")
                         put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SkyGoTo")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     val uri = checkNotNull(contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, data))
                     try {
-                        DngCreator(c, result).use { creator ->
+                        if (output.jpeg) {
+                            val buffer = pic.planes[0].buffer
+                            checkNotNull(contentResolver.openOutputStream(uri)).use { out ->
+                                val bytes = ByteArray(65536)
+                                while (buffer.hasRemaining()) {
+                                    val len = minOf(bytes.size, buffer.remaining())
+                                    buffer.get(bytes, 0, len)
+                                    out.write(bytes, 0, len)
+                                }
+                            }
+                        } else DngCreator(c, result).use { creator ->
                             checkNotNull(contentResolver.openOutputStream(uri)).use { out -> creator.writeImage(out, pic) }
                         }
                         data.clear()
@@ -284,7 +389,7 @@ class RawCameraActivity : Activity() {
                         throw e
                     }
                     // 마지막 장만: 패킹이 이 기기에서 맞는지 눈으로 확인하는 값. 실패해도 DNG는 이미 저장됐다
-                    if (saved + 1 == total || stopping.get()) channels = runCatching {
+                    if (!output.jpeg && (saved + 1 == total || stopping.get())) channels = runCatching {
                         val p = it.packRggb(c)
                         val n = p.width * p.height
                         listOf("R", "G1", "G2", "B").withIndex().joinToString(" ", "\n채널 중앙값 ") { (i, ch) ->
@@ -298,7 +403,8 @@ class RawCameraActivity : Activity() {
                     controls(true, false)
                     status.text = "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초$channels"
                 }
-            } catch (e: Exception) { fail("DNG 저장 실패: ${e.message}") }
+            } catch (e: Exception) { fail("사진 저장 실패: ${e.message}") }
         }
     }
 }
+

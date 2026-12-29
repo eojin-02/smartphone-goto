@@ -136,7 +136,16 @@ class SessionController {
 
     @GetMapping(path = "/{id}/log", produces = "application/x-ndjson")
     ResponseEntity<byte[]> log(@PathVariable String id) {
-        return file(id + "/session.jsonl");
+        requireSession(id);
+        try {
+            return file(id + "/session.jsonl");
+        } catch (java.io.UncheckedIOException ex) {
+            // A new session has no log until the first PUT.
+            if (ex.getCause() instanceof java.nio.file.NoSuchFileException) {
+                throw notFound();
+            }
+            throw ex;
+        }
     }
 
     // --- 합성 작업 / 결과 ---

@@ -76,6 +76,8 @@ class SessionMachine(
         /** 이 이상 틀어져 있을 때만 절대 보정을 보낸다. */
         val solveDeadbandArcsec: Double = 15.0,
         val tempC: Double = 5.0,
+        val timerSeconds: Int = 0,
+        val requestedOptions: List<String> = emptyList(),
     )
 
     private val _progress = MutableStateFlow(Progress())
@@ -101,10 +103,22 @@ class SessionMachine(
         val sessionId = SessionLogger.newSessionId(target.id, clock.utcMillis())
         val log = SessionLogger(sessionId, clock) { store.log(it) }
         _progress.value = Progress(SessionState.Idle, frames = config.frames, sessionId = sessionId)
-        log.sessionStart(target.name, target.coords, "sim-or-device")
+        log.sessionStart(target.name, target.coords, "simulator", mapOf(
+            "exp_s" to config.expSec, "iso" to config.iso, "frames" to config.frames,
+            "timer_s" to config.timerSeconds,
+            "requested_camera_only" to listOf("resolution", "zoom", "wb", "timer", "focus", "distance")
+                .zip(config.requestedOptions).toMap()
+        ))
 
         val aiJobs = ArrayList<Job>()
         try {
+            for (left in config.timerSeconds downTo 1) {
+                if (cancelled) throw Aborted("cancelled")
+                _progress.value = _progress.value.copy(message = "자동 조준 시작까지 ${left}초")
+                clock.sleep(1000)
+            }
+            if (cancelled) throw Aborted("cancelled")
+            _progress.value = _progress.value.copy(message = "")
             // 1) 조준
             set(SessionState.Slewing)
             val t0 = clock.monoMs()
@@ -295,3 +309,4 @@ class SessionMachine(
         const val STEPS_PER_REV = 450 * 400 * 16L
     }
 }
+

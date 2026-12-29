@@ -1,5 +1,10 @@
 package com.skygoto
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -37,7 +42,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF95D7FF), surface = Color(0xFF091422), surfaceVariant = Color(0xFF192D43))) {
                 Surface { Root() } // 야외용: 다크 고정
             }
         }
@@ -60,18 +65,40 @@ private fun Root() {
         )
     }
 
+    var history by remember { mutableStateOf(false) }
     if (picked == null && progress.state == SessionState.Idle) {
-        PlannerScreen { t ->
-            picked = t
-            CaptureService.start(ctx, t)
+        Scaffold(containerColor = MaterialTheme.colorScheme.surface, bottomBar = {
+            NavigationBar(containerColor = Color(0xFF112136)) {
+                NavigationBarItem(!history, { history = false }, { Text("✧") }, label = { Text("관측") })
+                NavigationBarItem(false, {
+                    ctx.startActivity(android.content.Intent(ctx, RawCameraActivity::class.java))
+                }, { Text("◉") }, label = { Text("카메라") })
+                NavigationBarItem(history, { history = true }, { Text("▤") }, label = { Text("촬영 기록") })
+            }
+        }) { padding ->
+            Box(Modifier.padding(padding)) {
+                if (history) History()
+                else PlannerScreen { t, config ->
+                    picked = t
+                    CaptureService.start(ctx, t, config)
+                }
+            }
         }
     } else {
-        SessionScreen(progress, picked?.name ?: "") { picked = null }
+        fun back() {
+            CaptureService.Holder.progress.value = Progress()
+            picked = null
+        }
+        androidx.activity.compose.BackHandler {
+            if (progress.state in listOf(SessionState.Done, SessionState.Aborted)) back()
+            else CaptureService.Holder.machine?.pause()
+        }
+        SessionScreen(progress, picked?.name ?: "") { back() }
     }
 }
 
 @Composable
-private fun PlannerScreen(onPick: (Target) -> Unit) {
+private fun PlannerScreen(onPick: (Target, ShotSettings) -> Unit) {
     val ctx = LocalContext.current
     var minAlt by remember { mutableStateOf(20.0) }
     val (lat, lon) = remember { lastLocation(ctx) }
@@ -80,10 +107,18 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
         Catalog.visible(lat, lon, System.currentTimeMillis(), minAlt)
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
-        Button(onClick = {
-            ctx.startActivity(android.content.Intent(ctx, RawCameraActivity::class.java))
-        }) { Text("실제 카메라 · RAW 촬영") }
+    var config by remember { mutableStateOf(ShotSettings()) }
+    var selected by remember { mutableStateOf<Visible?>(null) }
+    selected?.let { v ->
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text("${v.dso.id} · ${v.dso.name}") },
+            text = { Text("${v.dso.kind} · ${v.dso.mag}등급\n적경 ${v.dso.raDeg}° · 적위 ${v.dso.decDeg}°\n" +
+                "고도 %.1f° · 방위 %.1f°\n\n가상 촬영\n".format(v.altDeg, v.azDeg) + config.summary(true) +
+                "\n\n배율·해상도·화이트밸런스·초점은 실기 전용입니다.") },
+            confirmButton = { Button(onClick = { selected = null; onPick(v.dso.target(), config) }) { Text("시뮬레이션 시작") } },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text("닫기") } })
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("SkyGoTo", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
         Text("오늘 밤 볼 수 있는 대상", style = MaterialTheme.typography.headlineSmall)
         Text(
             "위치 %.3f, %.3f · 고도 %d° 이상 %d개".format(lat, lon, minAlt.toInt(), visible.size),
@@ -101,7 +136,7 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
         }
         LazyColumn(Modifier.weight(1f)) {
             items(visible) { v ->
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPick(v.dso.target()) }) {
+                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { config = ShotSettings.read(ctx) ?: ShotSettings(); selected = v }) {
                     Column(Modifier.padding(12.dp)) {
                         Text("${v.dso.id} · ${v.dso.name}", style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -114,7 +149,7 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
             }
         }
         Text(
-            "시뮬레이션 · 대상을 누르면 조준 → 보정 샷 → 10초 × 18장 촬영이 자동으로 진행된다.",
+            "대상을 선택하면 상세 정보와 가상 촬영 설정을 확인할 수 있어요.",
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -122,9 +157,9 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
 
 @Composable
 private fun SessionScreen(p: Progress, name: String, onBack: () -> Unit) {
-    var result by remember { mutableStateOf("") }
+    val finished = p.state == SessionState.Done || p.state == SessionState.Aborted
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(name.ifEmpty { "세션" }, style = MaterialTheme.typography.headlineSmall)
         Text(p.sessionId, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
         Spacer(Modifier.height(12.dp))
@@ -134,14 +169,22 @@ private fun SessionScreen(p: Progress, name: String, onBack: () -> Unit) {
             progress = { if (p.frames == 0) 0f else p.frame / p.frames.toFloat() },
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
         )
-        Text("프레임 ${p.frame} / ${p.frames}")
+        Text("프레임 ${p.frame} / ${p.frames}   ·   ${100 * p.frame / p.frames.coerceAtLeast(1)}%",
+            style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(p.frames.coerceIn(0, 36)) { i ->
+                Surface(color = if (i < p.frame) Color(0xFF61DECB) else Color(0xFF2F4156),
+                    modifier = Modifier.weight(1f).height(20.dp), shape = MaterialTheme.shapes.small) {}
+            }
+        }
         Text("별 늘어짐 %.2f px (목표 1px 이하)".format(p.trailPx))
         Text("마지막 보정 %.1f″".format(p.correctionArcsec))
         Text("아티팩트 비율 %.1f%% (AI-3)".format(p.artifactRatio * 100))
-        if (p.message.isNotEmpty()) Text(p.message, color = MaterialTheme.colorScheme.error)
+        if (p.message.isNotEmpty()) Text(p.message, color = if (p.state == SessionState.Idle)
+            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
 
         Spacer(Modifier.height(16.dp))
-        Row {
+        if (!finished) Row {
             val m = CaptureService.Holder.machine
             if (p.state == SessionState.Paused) {
                 Button(onClick = { m?.resume() }) { Text("계속") }
@@ -154,19 +197,7 @@ private fun SessionScreen(p: Progress, name: String, onBack: () -> Unit) {
 
         if (p.state == SessionState.Done || p.state == SessionState.Aborted) {
             Spacer(Modifier.height(16.dp))
-            val scope = rememberCoroutineScope()
-            Button(onClick = {
-                scope.launch {
-                    result = withContext(Dispatchers.IO) {
-                        runCatching { Api(BuildConfig.API_BASE).result(p.sessionId) }
-                            .getOrElse { "서버 응답 없음: ${it.message}" }
-                    }
-                }
-            }) { Text("합성 결과 확인") }
-            if (result.isNotEmpty()) {
-                Text(result, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-            }
-            Spacer(Modifier.height(8.dp))
+            if (p.state == SessionState.Done) ResultPanel(p.sessionId)
             TextButton(onClick = onBack) { Text("대상 목록으로") }
         }
     }
@@ -196,4 +227,83 @@ private fun lastLocation(ctx: Context): Pair<Double, Double> {
         }
     }
     return 37.5665 to 126.9780
+}
+
+
+@Composable
+private fun History() {
+    val ctx = LocalContext.current
+    var ids by remember { mutableStateOf<List<String>?>(null) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { ids = withContext(Dispatchers.IO) { Results.sessions(ctx) } }
+    androidx.activity.compose.BackHandler(selected != null) { selected = null }
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("촬영 기록", style = MaterialTheme.typography.headlineMedium) }
+        if (ids?.isEmpty() == true) item { Text("저장된 가상 촬영이 없습니다.") }
+        items(ids.orEmpty(), key = { it }) { id ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(id.substringBeforeLast("-"), style = MaterialTheme.typography.titleLarge)
+                    Text(id.substringAfterLast("-").toLongOrNull()?.let {
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))
+                    } ?: id)
+                    TextButton(onClick = { selected = if (selected == id) null else id }) {
+                        Text(if (selected == id) "접기" else "합성 사진 보기")
+                    }
+                    if (selected == id) ResultPanel(id)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResultPanel(id: String) {
+    val ctx = LocalContext.current
+    var refresh by remember(id) { mutableIntStateOf(0) }
+    var photo by remember(id) { mutableStateOf<Pair<java.io.File, android.graphics.Bitmap>?>(null) }
+    var message by remember(id) { mutableStateOf("합성 상태 확인 중") }
+    var saving by remember(id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(id, refresh) {
+        for (i in 0..60) {
+            try {
+                val state = withContext(Dispatchers.IO) {
+                    com.google.gson.JsonParser.parseString(Api(BuildConfig.API_BASE).result(id)).asJsonObject["state"].asString
+                }
+                message = when (state) {
+                    "done" -> {
+                        photo = withContext(Dispatchers.IO) {
+                            val file = Results.download(ctx, BuildConfig.API_BASE, id)
+                            file to Results.preview(file)
+                        }
+                        "합성 완료"
+                    }
+                    "queued" -> "서버에서 합성 대기 중"
+                    "running" -> "사진 합성 중"
+                    "failed" -> "합성 실패 · 서버 작업을 확인하세요."
+                    else -> "업로드 및 작업 등록 대기 중"
+                }
+                if (state == "done" || state == "failed") break
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "결과 조회 실패 · ${e.message}"; break }
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    Text(message, color = MaterialTheme.colorScheme.primary)
+    val current = photo
+    if (current == null) TextButton(onClick = { refresh++ }) { Text("다시 확인") }
+    else {
+        Image(current.second.asImageBitmap(), "합성 사진", Modifier.fillMaxWidth().height(250.dp))
+        Button(enabled = !saving, onClick = {
+            saving = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { Results.save(ctx, current.first) }
+                    message = "Pictures/SkyGoTo에 저장 완료"
+                } catch (e: Exception) { message = "저장 실패 · ${e.message}" }
+                finally { saving = false }
+            }
+        }) { Text("합성 PNG 저장") }
+    }
 }
