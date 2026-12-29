@@ -24,6 +24,13 @@ internal class CameraOptions(private val panel: LinearLayout) {
         panel.addView(TextView(ctx).apply { text = title; setTextColor(0xff91caff.toInt()) })
         return Spinner(ctx).also { rows.add(it); panel.addView(it, -1, (48 * ctx.resources.displayMetrics.density).toInt()) }
     }
+    private val saved = ShotSettings.read(ctx)?.options.orEmpty()
+    fun labels() = rows.map { it.selectedItem?.toString().orEmpty() }
+    fun describe(): String {
+        val v = labels()
+        return "${v[0]} · ${v[1]} · WB ${v[2]} · 초점 ${v[4]}" +
+            if (v[4] == "수동") " ${v[5]}" else ""
+    }
     private val quality = row("파일 형식 · 해상도")
     private val zoom = row("배율")
     private val wb = row("화이트밸런스")
@@ -44,7 +51,10 @@ internal class CameraOptions(private val panel: LinearLayout) {
     private fun Spinner.fill(items: List<String>, initial: Int = 0, change: (Int) -> Unit = {}) {
         onItemSelectedListener = null
         adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, items)
-        setSelection(initial)
+        val prior = saved.getOrNull(rows.indexOf(this))
+        val selected = items.indexOfFirst { it == prior }.takeIf { it >= 0 } ?: initial
+        if (this === quality) index = selected
+        setSelection(selected)
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(p: AdapterView<*>?) {}
             override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {

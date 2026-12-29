@@ -27,6 +27,10 @@ class RawCameraActivity : Activity() {
     private lateinit var seconds: EditText
     private lateinit var count: EditText
     private lateinit var options: CameraOptions
+    private val prior by lazy { ShotSettings.read(this) }
+    private lateinit var saveButton: Button
+    private lateinit var resetButton: Button
+    private var demoMode = false
     private var active: CameraRun? = null
     private var resumed = false
     private var asked = false
@@ -61,11 +65,32 @@ class RawCameraActivity : Activity() {
         status = label("화면을 벗어나면 연속 촬영이 종료됩니다.")
         iso = field("ISO", "800")
         seconds = field("노출 시간 (초)", "10")
-        count = field("촬영 장수 (1~100)", "1")
+        count = field("촬영 장수 (1~100)", prior?.frames?.toString() ?: "1")
+        prior?.let { iso.setText(it.iso.toString()); seconds.setText(it.seconds.toString()) }
         options = CameraOptions(panel)
         options.onFormat = { closeRun(); connect() }
         options.onChange = { active?.refresh() }
-        start = button("촬영 시작") { active?.begin() }
+        label("설정 저장 후 관측 탭에서 가상 촬영에 사용하세요. 배율·색감·초점·해상도는 실기 전용입니다.")
+        saveButton = button("설정 저장") {
+            val config = readSettings()
+            if (config != null) {
+                config.save(this)
+                android.app.AlertDialog.Builder(this).setTitle("촬영 설정 저장 완료")
+                    .setMessage("가상 촬영 · " + config.summary(true) + "\n" + options.describe())
+                    .setPositiveButton("확인", null).show()
+            }
+        }
+        resetButton = button("설정 초기화") {
+            ShotSettings.prefs(this).edit().clear().apply()
+            recreate()
+        }
+        start = button("촬영 시작") {
+            val config = readSettings()
+            if (config != null) android.app.AlertDialog.Builder(this).setTitle("실제 촬영 확인")
+                .setMessage(config.summary(false) + "\n" + options.describe())
+                .setPositiveButton("시작") { _, _ -> active?.begin() }
+                .setNegativeButton("취소", null).show()
+        }
         stop = button("타이머 취소 / 현재 사진 저장 후 중지") {
             active?.stopping?.set(true)
             stop.isEnabled = false
@@ -80,8 +105,23 @@ class RawCameraActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
+    private fun readSettings(): ShotSettings? {
+        val config = ShotSettings(seconds.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0,
+            iso.text.toString().toIntOrNull() ?: 0, count.text.toString().toIntOrNull() ?: 0,
+            options.delay(), options.labels())
+        val cam = active
+        if (!config.valid() || (!demoMode && (cam == null || !cam.sensitivity.contains(config.iso) ||
+                (config.seconds * 1e9).toLong() !in cam.times))) {
+            Toast.makeText(this, "노출·ISO 지원 범위와 장수(1~100)를 확인하세요.", Toast.LENGTH_LONG).show()
+            return null
+        }
+        return config
+    }
+
     private fun controls(ready: Boolean, busy: Boolean) {
         start.text = if (busy) "촬영 중" else "촬영 시작"
+        saveButton.isEnabled = !busy && (ready || demoMode)
+        resetButton.isEnabled = !busy
         options.enable(ready && !busy)
         if (!busy && options.ready) options.allowFormat()
         start.isEnabled = ready && !busy
@@ -128,8 +168,8 @@ class RawCameraActivity : Activity() {
                 val first = !options.ready
                 val output = options.configure(c, map)
                 info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초"
-                if (first) iso.setText(sensitivity.clamp(800).toString())
-                if (first) seconds.setText(java.math.BigDecimal.valueOf(10_000_000_000L.coerceIn(times.lower, maxTime), 9)
+                if (first) iso.setText(sensitivity.clamp(prior?.iso ?: 800).toString())
+                if (first) seconds.setText(java.math.BigDecimal.valueOf(((prior?.seconds ?: 10.0) * 1e9).toLong().coerceIn(times.lower, maxTime), 9)
                     .stripTrailingZeros().toPlainString())
                 preview.holder.setFixedSize(size.width, size.height)
                 preview.layoutParams = LinearLayout.LayoutParams((preview.layoutParams.height * size.height) / size.width,
@@ -139,6 +179,9 @@ class RawCameraActivity : Activity() {
                 manager.openCamera(id, run.callback, run.handler)
                 return
             }
+            demoMode = true
+            saveButton.isEnabled = true
+            if (prior == null) count.setText("18")
             options.demo()
             iso.isEnabled = true; seconds.isEnabled = true; count.isEnabled = true
             info.text = "RAW와 수동 노출을 함께 지원하는 후면 카메라가 없습니다. 실제 기기에서 확인하세요."
@@ -235,6 +278,8 @@ class RawCameraActivity : Activity() {
                 status.text = "지원 범위 안의 ISO, 노출 시간과 1~100 사이의 장수를 입력하세요."
                 return
             }
+            val config = readSettings() ?: return
+            config.save(this@RawCameraActivity)
             controls(true, true)
             stopping.set(false)
             val selected = options.values()

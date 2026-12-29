@@ -51,7 +51,10 @@ class CaptureService : Service() {
         val camera = FakeCamera(clock, mount::errorArcsec)
         val solver = FakeSolver(clock, mount::pointing)
         val dir = File(filesDir, "sessions/pending-${java.util.UUID.randomUUID()}")
-        val machine = SessionMachine(mount, camera, solver, clock, FileSessionStore(dir))
+        val settings = ShotSettings.decode(intent.getStringExtra("settings")) ?: ShotSettings()
+        val config = SessionMachine.Config(frames = settings.frames, expSec = settings.seconds,
+            iso = settings.iso, timerSeconds = settings.timer, requestedOptions = settings.options)
+        val machine = SessionMachine(mount, camera, solver, clock, FileSessionStore(dir), config)
         Holder.machine = machine
 
         job = scope.launch {
@@ -67,7 +70,7 @@ class CaptureService : Service() {
                     stopSelf()
                     return@launch
                 }
-                UploadWorker.enqueue(applicationContext, id, name, target.coords.raDeg, target.coords.decDeg, 18)
+                UploadWorker.enqueue(applicationContext, id, name, target.coords.raDeg, target.coords.decDeg, settings.frames)
             }
             Holder.progress.value = Holder.progress.value.copy(
                 state = if (id != null) SessionState.Done else SessionState.Aborted
@@ -107,9 +110,10 @@ class CaptureService : Service() {
         const val EXTRA_RA = "ra"
         const val EXTRA_DEC = "dec"
 
-        fun start(ctx: Context, target: Target) {
+        internal fun start(ctx: Context, target: Target, settings: ShotSettings) {
             ctx.startForegroundService(
                 Intent(ctx, CaptureService::class.java)
+                    .putExtra("settings", settings.json())
                     .putExtra(EXTRA_NAME, target.name)
                     .putExtra(EXTRA_ID, target.id)
                     .putExtra(EXTRA_RA, target.coords.raDeg)
@@ -118,3 +122,4 @@ class CaptureService : Service() {
         }
     }
 }
+

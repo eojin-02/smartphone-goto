@@ -19,8 +19,8 @@ class SessionLogger(private val id: String, private val clock: SessionClock, pri
             "t_mono_ms" to clock.monoMs(), "t_utc" to Instant.ofEpochMilli(clock.utcMillis()).toString(), *fields)))
     }
 
-    fun sessionStart(name: String, target: RaDec, device: String) =
-        event("session_start", "target" to name, "coords" to target, "device" to device)
+    fun sessionStart(name: String, target: RaDec, device: String, settings: Map<String, Any> = emptyMap()) =
+        event("session_start", "target" to name, "coords" to target, "device" to device, "settings" to settings)
     fun goto(target: RaDec, pos: MountPosition?, ms: Long) =
         event("goto", "target" to target, "position" to pos, "ms" to ms)
     fun probe(n: Int, dx: Double, dy: Double) = event("probe", "n" to n, "dx_px" to dx, "dy_px" to dy)
@@ -37,3 +37,4 @@ class SessionLogger(private val id: String, private val clock: SessionClock, pri
         event("error", "key" to key, "message" to message, "fatal" to fatal)
     fun sessionEnd(state: String, count: Int) = event("session_end", "state" to state, "frames" to count)
 }
+

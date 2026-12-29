@@ -78,9 +78,9 @@ private fun Root() {
         }) { padding ->
             Box(Modifier.padding(padding)) {
                 if (history) History()
-                else PlannerScreen { t ->
+                else PlannerScreen { t, config ->
                     picked = t
-                    CaptureService.start(ctx, t)
+                    CaptureService.start(ctx, t, config)
                 }
             }
         }
@@ -98,7 +98,7 @@ private fun Root() {
 }
 
 @Composable
-private fun PlannerScreen(onPick: (Target) -> Unit) {
+private fun PlannerScreen(onPick: (Target, ShotSettings) -> Unit) {
     val ctx = LocalContext.current
     var minAlt by remember { mutableStateOf(20.0) }
     val (lat, lon) = remember { lastLocation(ctx) }
@@ -107,12 +107,14 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
         Catalog.visible(lat, lon, System.currentTimeMillis(), minAlt)
     }
 
+    var config by remember { mutableStateOf(ShotSettings()) }
     var selected by remember { mutableStateOf<Visible?>(null) }
     selected?.let { v ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text("${v.dso.id} · ${v.dso.name}") },
             text = { Text("${v.dso.kind} · ${v.dso.mag}등급\n적경 ${v.dso.raDeg}° · 적위 ${v.dso.decDeg}°\n" +
-                "고도 %.1f° · 방위 %.1f°\n\n가상 촬영 · 10초 × 18장 · ISO 800".format(v.altDeg, v.azDeg)) },
-            confirmButton = { Button(onClick = { selected = null; onPick(v.dso.target()) }) { Text("시뮬레이션 시작") } },
+                "고도 %.1f° · 방위 %.1f°\n\n가상 촬영\n".format(v.altDeg, v.azDeg) + config.summary(true) +
+                "\n\n배율·해상도·화이트밸런스·초점은 실기 전용입니다.") },
+            confirmButton = { Button(onClick = { selected = null; onPick(v.dso.target(), config) }) { Text("시뮬레이션 시작") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("닫기") } })
     }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -134,7 +136,7 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
         }
         LazyColumn(Modifier.weight(1f)) {
             items(visible) { v ->
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { selected = v }) {
+                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { config = ShotSettings.read(ctx) ?: ShotSettings(); selected = v }) {
                     Column(Modifier.padding(12.dp)) {
                         Text("${v.dso.id} · ${v.dso.name}", style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -178,7 +180,8 @@ private fun SessionScreen(p: Progress, name: String, onBack: () -> Unit) {
         Text("별 늘어짐 %.2f px (목표 1px 이하)".format(p.trailPx))
         Text("마지막 보정 %.1f″".format(p.correctionArcsec))
         Text("아티팩트 비율 %.1f%% (AI-3)".format(p.artifactRatio * 100))
-        if (p.message.isNotEmpty()) Text(p.message, color = MaterialTheme.colorScheme.error)
+        if (p.message.isNotEmpty()) Text(p.message, color = if (p.state == SessionState.Idle)
+            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
 
         Spacer(Modifier.height(16.dp))
         if (!finished) Row {
