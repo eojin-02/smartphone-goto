@@ -1,6 +1,8 @@
 package com.skygoto.core.ai
 
 import com.skygoto.core.vision.Packed
+import com.skygoto.core.vision.Registrar
+import com.skygoto.core.vision.Star
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -8,6 +10,35 @@ import kotlin.math.sqrt
 
 /** 정렬이 끝난 지난 프레임. dx, dy는 세션 기준 프레임 대비 별의 이동량(px). */
 class PastFrame(val pixels: FloatArray, val dx: Double, val dy: Double)
+
+/** 최근 프레임과 그 위치. 별이 안 맞는 프레임(구름)은 직전 위치를 쓰고 기록에 넣지 않는다. */
+class MedianHistory {
+    private var reference: List<Star> = emptyList()
+    private var offset = 0.0 to 0.0
+    private var misses = 0
+    private val past = ArrayDeque<PastFrame>()
+
+    /** @return 현재 프레임의 위치와, 이 프레임을 넣기 전의 기록 */
+    fun add(pixels: FloatArray, stars: List<Star>): Pair<Pair<Double, Double>, List<PastFrame>> {
+        val step = Registrar.offset(reference.map { it.copy(x = it.x + offset.first, y = it.y + offset.second) }, stars)
+        val usable = stars.size >= 3   // Registrar가 요구하는 최소 개수
+        if (step != null) {
+            offset = (offset.first + step.first) to (offset.second + step.second)
+        } else if (usable && (reference.isEmpty() || ++misses >= ModelInput.MEDIAN_FRAMES)) {
+            // 별은 보이는데 계속 안 맞는다 = 탐색 범위 밖으로 벗어났다 → 기준을 새로 잡는다
+            reference = stars
+            offset = 0.0 to 0.0
+            past.clear()
+        } else {
+            return offset to past.toList()
+        }
+        misses = 0
+        val history = past.toList()
+        past.addLast(PastFrame(pixels, offset.first, offset.second))
+        if (past.size > ModelInput.MEDIAN_FRAMES) past.removeFirst()
+        return offset to history
+    }
+}
 
 /**
  * AI-3 입력 만들기. ml/ai3/synth.py의 session_median(), normalize()와 같은 식이다.

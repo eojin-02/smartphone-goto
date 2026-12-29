@@ -2,10 +2,12 @@ package com.skygoto
 
 import com.google.gson.Gson
 import com.skygoto.core.ai.ArtifactSegmenter
+import com.skygoto.core.ai.MedianHistory
 import com.skygoto.core.ai.ModelInput
 import com.skygoto.core.ai.PastFrame
 import com.skygoto.core.vision.Bayer
 import com.skygoto.core.vision.Packed
+import com.skygoto.core.vision.Star
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -87,5 +89,20 @@ class ModelInputTest {
             val s = a.sortedArray()
             assertEquals((s[(n - 1) / 2] + s[n / 2]) / 2, ModelInput.median(a), 0f)
         }
+    }
+
+    @Test
+    fun medianHistoryRecoversFromCloudyStartAndLargeJump() {
+        val px = FloatArray(1)
+        fun stars(dx: Double, n: Int = 4) = List(n) { Star(40.0 * it + dx, 40.0 * it, 1.0, 5) }
+        val h = MedianHistory()
+        assertEquals(0, h.add(px, stars(0.0, 1)).second.size)   // 구름 낀 시작: 별 1개로는 기준을 안 잡는다
+        h.add(px, stars(0.0))
+        val (at, past) = h.add(px, stars(2.0))
+        assertEquals(2.0, at.first, 1e-9)
+        assertEquals(1, past.size)
+        repeat(ModelInput.MEDIAN_FRAMES - 1) { assertEquals(2, h.add(px, stars(20.0)).second.size) }
+        assertEquals(0, h.add(px, stars(20.0)).second.size)     // 기준을 새로 잡고 기록을 비운다
+        assertEquals(1, h.add(px, stars(20.0)).second.size)
     }
 }
