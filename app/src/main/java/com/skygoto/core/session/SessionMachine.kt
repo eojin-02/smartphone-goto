@@ -7,7 +7,9 @@ import com.skygoto.core.RaDec
 import com.skygoto.core.SessionClock
 import com.skygoto.core.SolverPort
 import com.skygoto.core.ai.ArtifactSegmenter
+import com.skygoto.core.ai.ModelInput
 import com.skygoto.core.ai.MountErrorModel
+import com.skygoto.core.ai.PastFrame
 import com.skygoto.core.ai.SolveHintProvider
 import com.skygoto.core.data.Npy
 import com.skygoto.core.data.SessionLogger
@@ -87,6 +89,11 @@ class SessionMachine(
     private var needReference = true
     private var artifactRatio = 0.0
 
+    /** AI-3 세션 중앙값용. 보정 기준(reference)은 solve마다 바뀌므로 첫 프레임에 고정한 기준을 따로 둔다. */
+    private var medianReference: List<Star> = emptyList()
+    private var medianOffset = 0.0 to 0.0
+    private val past = ArrayDeque<PastFrame>()
+
     fun pause() { paused = true }
     fun resume() { paused = false }
     fun cancel() { cancelled = true }
@@ -110,7 +117,6 @@ class SessionMachine(
             // 2) 위치 판별 → 슬루 오차를 한 번에 보낸다 (US-2: 화면 중심 5% 이내)
             set(SessionState.Solving)
             val first = step("capture") { camera.capture(0, config.expSec, config.iso) }
-            val sessionMedian = median(first)
             solveAndCorrect(0, first, target, log)
             needReference = true
 
@@ -179,8 +185,16 @@ class SessionMachine(
                 )
 
                 // 6) AI-3 추론은 다음 노출과 병렬 (3.4 6단계)
+                val history = past.toList()
+                val registered = registerForMedian(stars)
+                val at = medianOffset
+                if (registered) {
+                    past.addLast(PastFrame(frame.pixels, at.first, at.second))
+                    if (past.size > ModelInput.MEDIAN_FRAMES) past.removeFirst()
+                }
                 aiJobs += launch(Dispatchers.Default) {
-                    val w = segmenter.infer(frame, sessionMedian)
+                    val diff = ModelInput.medianDiff(frame.pixels, frame.width, frame.height, at.first, at.second, history)
+                    val w = segmenter.infer(diff, frame.width, frame.height)
                     artifactRatio = w.artifactRatio
                     store.saveWeight(n, Npy.float32(w.values, w.height, w.width))
                     log.artifact(n, w.artifactRatio)
@@ -284,10 +298,20 @@ class SessionMachine(
 
     private fun arcsec(px: Double) = CorrectionPolicy.pxToArcsec(px, config.arcsecPerPx)
 
-    private fun median(f: Frame): Float {
-        val c = f.pixels.copyOf()
-        c.sort()
-        return c[c.size / 2]
+    /**
+     * 첫 프레임 대비 위치를 medianOffset에 갱신한다. 별이 안 맞으면 직전 위치를 그대로 쓰고 false
+     * (구름에 덮인 프레임이라 중앙값 기록에도 넣지 않는다).
+     */
+    private fun registerForMedian(stars: List<Star>): Boolean {
+        if (medianReference.isEmpty()) {
+            medianReference = stars
+            return stars.isNotEmpty()
+        }
+        val (dx, dy) = medianOffset
+        val expected = medianReference.map { it.copy(x = it.x + dx, y = it.y + dy) }
+        val step = Registrar.offset(expected, stars) ?: return false
+        medianOffset = (dx + step.first) to (dy + step.second)
+        return true
     }
 
     companion object {

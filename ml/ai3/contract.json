@@ -1,0 +1,11 @@
+{
+ "version": "ai3-v2",
+ "inputShape": [1, 256, 256, 5],
+ "normalization": "per_channel_median_diffmad",
+ "classes": ["ok", "cloud", "trail", "hotpixel", "blur"],
+ "channels": [
+  "R", "G1", "G2", "B",
+  "mean4 - pixelwise median of last 5 registered frames (packed res, integer-aligned to current frame, 0 where no history)"
+ ],
+ "medianFrames": 5
+}

@@ -1,11 +1,8 @@
 package com.skygoto.core.ai
 
-import com.skygoto.core.Frame
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -16,7 +13,7 @@ class WeightMap(val width: Int, val height: Int, val values: FloatArray) {
 }
 
 /**
- * AI-3 아티팩트 분할 (1순위). 실제 추론은 LiteRT에서 MobileNetV3 + LR-ASPP.
+ * AI-3 아티팩트 분할 (1순위). 실제 추론은 LiteRT, 입력은 ModelInput.build().
  * ponytail: 지금은 타일 통계 기반 대체 구현. .tflite + model_card 가 준비되면 infer() 안쪽만 바꾼다.
  */
 class ArtifactSegmenter(
@@ -24,55 +21,48 @@ class ArtifactSegmenter(
     /** 세션 중앙값 대비 이만큼(배경 잡음 단위) 밝으면 아티팩트로 본다. */
     private val sigma: Double = 4.0,
 ) {
-    /** 모델과 앱의 계약. 맞지 않으면 모델을 올리지 않는다 (4절). */
-    data class ModelCard(val inputShape: List<Int>, val normalization: String, val classes: List<String>)
+    /** 모델과 앱의 계약. 맞지 않으면 모델을 올리지 않는다 (4절). 원본은 ml/ai3/contract.json. */
+    data class ModelCard(
+        val inputShape: List<Int>, val normalization: String, val classes: List<String>,
+        val channels: List<String>, val medianFrames: Int,
+    )
 
     companion object {
         val EXPECTED = ModelCard(
-            inputShape = listOf(1, 256, 256, 5),      // RAW 4채널 + 세션 중앙값 차이 1채널
-            normalization = "per_channel_median_mad",
-            classes = listOf("ok", "cloud", "trail", "hotpixel", "bloom"),
+            inputShape = listOf(1, 256, 256, 5),
+            normalization = "per_channel_median_diffmad",
+            classes = listOf("ok", "cloud", "trail", "hotpixel", "blur"),
+            channels = listOf(
+                "R", "G1", "G2", "B",
+                "mean4 - pixelwise median of last 5 registered frames " +
+                    "(packed res, integer-aligned to current frame, 0 where no history)",
+            ),
+            medianFrames = ModelInput.MEDIAN_FRAMES,
         )
 
         fun accepts(card: ModelCard): Boolean = card == EXPECTED
     }
 
     /**
-     * 프레임 하나 → 타일 가중치 맵. 다음 노출과 병렬로 돌린다 (3.4 6단계).
-     * 타일 중앙값이 들려 있으면 구름/번짐으로 본다. 별은 몇 픽셀이라 중앙값을 못 올린다.
+     * 세션 픽셀별 중앙값과의 차이(ModelInput.medianDiff) → 타일 가중치 맵. 다음 노출과 병렬로 돌린다 (3.4 6단계).
+     * 타일 중앙값이 들려 있으면 구름으로 본다. 별은 몇 픽셀이라 중앙값을 못 올린다.
      * ponytail: 위성 궤적과 핫픽셀은 이 통계로 안 잡힌다 — 그게 AI-3 모델이 필요한 이유다.
      */
-    fun infer(frame: Frame, sessionMedian: Float): WeightMap {
-        val tw = (frame.width + tile - 1) / tile
-        val th = (frame.height + tile - 1) / tile
+    fun infer(diff: FloatArray, width: Int, height: Int): WeightMap {
+        val tw = (width + tile - 1) / tile
+        val th = (height + tile - 1) / tile
         val out = FloatArray(tw * th)
-        val noise = backgroundNoise(frame.pixels, sessionMedian)
+        val noise = ModelInput.sigma(diff, 0, width, height)
         val buf = FloatArray(tile * tile)
         for (ty in 0 until th) for (tx in 0 until tw) {
             var n = 0
-            for (y in ty * tile until min((ty + 1) * tile, frame.height)) {
-                for (x in tx * tile until min((tx + 1) * tile, frame.width)) {
-                    buf[n++] = frame[x, y] - sessionMedian
-                }
+            for (y in ty * tile until min((ty + 1) * tile, height)) {
+                for (x in tx * tile until min((tx + 1) * tile, width)) buf[n++] = diff[y * width + x]
             }
-            val excess = if (n == 0) 0.0 else medianOf(buf, n) / noise
+            val excess = ModelInput.median(buf.copyOf(n)) / noise
             out[ty * tw + tx] = (1.0 - ((excess - sigma) / sigma).coerceIn(0.0, 1.0)).toFloat()
         }
         return WeightMap(tw, th, out)
-    }
-
-    private fun medianOf(buf: FloatArray, n: Int): Double {
-        val c = buf.copyOf(n)
-        c.sort()
-        return c[n / 2].toDouble()
-    }
-
-    /** 배경 잡음만 보려면 MAD. 제곱평균은 별 몇 개에 끌려간다. */
-    private fun backgroundNoise(p: FloatArray, median: Float): Double {
-        val n = (p.size / 16).coerceAtLeast(16)
-        val s = FloatArray(n) { abs(p[it * 16] - median) }
-        s.sort()
-        return max(1e-3, 1.4826 * s[n / 2])
     }
 }
 

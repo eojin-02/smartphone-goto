@@ -1,5 +1,6 @@
 package com.skygoto.core
 
+import com.skygoto.core.vision.Packed
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -30,7 +31,10 @@ interface MountPort {
     suspend fun stop()
 }
 
-/** 한 프레임. pixels는 밝기 2D(행 우선), raw는 업로드할 바이트(DNG 또는 npy). */
+/**
+ * 한 프레임. pixels는 밝기 2D(행 우선), raw는 업로드할 바이트(DNG 또는 npy).
+ * 실기에서는 packed를 채우고 pixels = packed.mean() 으로 둔다. 그래서 좌표와 px 단위는 packed(센서의 1/2) 해상도다.
+ */
 class Frame(
     val n: Int,
     val width: Int,
@@ -39,7 +43,10 @@ class Frame(
     val raw: ByteArray,
     val expSec: Double,
     val iso: Int,
+    val packed: Packed? = null,
 ) {
+    init { require(packed == null || (packed.width == width && packed.height == height)) }
+
     operator fun get(x: Int, y: Int): Float = pixels[y * width + x]
 }
 
