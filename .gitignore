@@ -231,3 +231,6 @@ __pycache__/
 .kotlin/
 *.log
 /*.png
+ml/.venv-export/
+ml/ai3/runs/
+ml/ai3/out/
