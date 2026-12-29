@@ -235,3 +235,4 @@ __pycache__/
 ml/.venv-export/
 ml/ai3/runs/
 ml/ai3/out/
+ml/ai3/data/
