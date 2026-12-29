@@ -13,7 +13,24 @@ import android.os.*
 import android.provider.MediaStore
 import android.view.*
 import android.widget.*
+import com.skygoto.core.ai.ModelInput
+import com.skygoto.core.vision.Bayer
+import com.skygoto.core.vision.Packed
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** RAW_SENSOR → [R, G1, G2, B]. close() 전에 불러야 한다. */
+fun Image.packRggb(c: CameraCharacteristics): Packed {
+    val plane = planes[0]
+    check(plane.pixelStride == 2) { "16비트 RAW가 아님" }
+    val pattern = checkNotNull(c[CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN]) { "블랙 레벨 없음" }
+    return Bayer.pack(
+        plane.buffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer(), width, height, plane.rowStride / 2,
+        checkNotNull(c[CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT]) { "CFA 정보 없음" },
+        IntArray(4) { pattern.getOffsetForIndex(it % 2, it / 2) },
+        checkNotNull(c[CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL]) { "화이트 레벨 없음" },
+    )
+}
 
 /** Foreground-only sensor test, independent of mount and simulated sessions. */
 class RawCameraActivity : Activity() {
@@ -339,6 +356,7 @@ class RawCameraActivity : Activity() {
             image = null
             metadata = null
             val name = "Sky_${System.currentTimeMillis()}_${saved + 1}." + if (output.jpeg) "jpg" else "dng"
+            var channels = ""
             try {
                 pic.use {
                     check(it.timestamp == result[CaptureResult.SENSOR_TIMESTAMP]) { "센서 시간 불일치" }
@@ -370,12 +388,20 @@ class RawCameraActivity : Activity() {
                         contentResolver.delete(uri, null, null)
                         throw e
                     }
+                    // 마지막 장만: 패킹이 이 기기에서 맞는지 눈으로 확인하는 값. 실패해도 DNG는 이미 저장됐다
+                    if (!output.jpeg && (saved + 1 == total || stopping.get())) channels = runCatching {
+                        val p = it.packRggb(c)
+                        val n = p.width * p.height
+                        listOf("R", "G1", "G2", "B").withIndex().joinToString(" ", "\n채널 중앙값 ") { (i, ch) ->
+                            "%s %.4f".format(ch, ModelInput.median(p.values.copyOfRange(i * n, (i + 1) * n)))
+                        }
+                    }.getOrElse { e -> "\n패킹 확인 실패: ${e.message}" }
                 }
                 saved++
                 if (saved < total && !stopping.get()) capture()
                 else ui {
                     controls(true, false)
-                    status.text = "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초"
+                    status.text = "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초$channels"
                 }
             } catch (e: Exception) { fail("사진 저장 실패: ${e.message}") }
         }

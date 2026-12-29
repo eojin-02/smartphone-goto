@@ -19,6 +19,7 @@ import requests
 from PIL import Image
 
 API = "http://localhost:8080"
+MIN_WSUM = 1e-3  # 가중치 합이 이 이하면 가중 평균을 믿지 않는다
 
 
 # ---------- 입력 읽기 ----------
@@ -105,10 +106,12 @@ def stack(frames: list[np.ndarray], weights: list[np.ndarray], baseline: bool) -
     cube = np.stack(frames)
     wcube = np.stack(weights)
     wsum = wcube.sum(axis=0)
-    weighted = np.where(wsum > 0, (cube * wcube).sum(axis=0) / np.maximum(wsum, 1e-6), cube.mean(axis=0))
+    # 모든 프레임이 깎은 픽셀은 분모가 0에 가깝다 → 단순 평균으로 대체하고 비율을 남긴다
+    weighted = np.where(wsum > MIN_WSUM, (cube * wcube).sum(axis=0) / np.maximum(wsum, MIN_WSUM), cube.mean(axis=0))
     metrics = {
         "frames": len(frames),
         "rejected_fraction": round(float(1.0 - wcube.mean()), 4),
+        "fallback_fraction": round(float((wsum <= MIN_WSUM).mean()), 6),
         "snr_weighted": round(snr(weighted), 2),
     }
     if baseline:  # ADR-005: Siril 평균 / sigma-clip 과 같은 입력으로 비교
@@ -140,6 +143,7 @@ def process(api: str, job: dict, baseline: bool) -> None:
         weights.append(shift(load_weight(w, img.shape), -dx, -dy))
 
     img, metrics = stack(frames, weights, baseline)
+    print(f"job {job['id']} 가중치 없는 픽셀 {metrics['fallback_fraction']:.4%} → 평균으로 대체", flush=True)
     buf = io.BytesIO()
     Image.fromarray(stretch16(img)).save(buf, format="PNG")
     r = requests.post(f"{api}/jobs/{job['id']}/complete", timeout=300,

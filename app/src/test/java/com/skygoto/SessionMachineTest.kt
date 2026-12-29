@@ -94,7 +94,7 @@ class SessionMachineTest {
         m.run(M42)
 
         val ratios = store.lines.filter { it.contains("\"type\":\"frame\"") }
-            .map { Regex("\"artifact_ratio\":([-\\d.]+)").find(it)!!.groupValues[1].toDouble() }
+            .map { Regex("\"artifact_ratio\":([-+\\d.Ee]+)").find(it)!!.groupValues[1].toDouble() }
         assertTrue("아티팩트가 하나도 안 잡혔다: $ratios", ratios.any { it > 0.03 })
         assertTrue("깨끗한 프레임도 다 깎였다: $ratios", ratios.any { it < 0.02 })
     }
@@ -137,8 +137,8 @@ class SessionMachineTest {
     }
 
     private fun trailPx(line: String): Double {
-        val dx = Regex("\"dx_px\":([-\\d.]+)").find(line)!!.groupValues[1].toDouble()
-        val dy = Regex("\"dy_px\":([-\\d.]+)").find(line)!!.groupValues[1].toDouble()
+        val dx = Regex("\"dx_px\":([-+\\d.Ee]+)").find(line)!!.groupValues[1].toDouble()
+        val dy = Regex("\"dy_px\":([-+\\d.Ee]+)").find(line)!!.groupValues[1].toDouble()
         return Math.hypot(dx, dy)
     }
 }

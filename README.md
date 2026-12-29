@@ -25,7 +25,7 @@ python smoke.py                             # 전체 경로 점검 → PASS
 ```bash
 ./gradlew :app:installDebug
 adb reverse tcp:8080 tcp:8080              # 폰에서 로컬 서버 보기
-./gradlew :app:testDebugUnitTest           # 하드웨어 없이 캡처 루프 전체 검증 (13개)
+./gradlew :app:testDebugUnitTest           # 하드웨어 없이 캡처 루프 전체 검증 (19개)
 ```
 
 `local.properties` 의 `sdk.dir` 는 이 PC 기준으로 적혀 있다.
@@ -58,6 +58,7 @@ adb reverse tcp:8080 tcp:8080              # 폰에서 로컬 서버 보기
 | `core/session/CorrectionPolicy.kt` | PI + 선형 드리프트 + AI-1, 한 번 상한 60″ | 3.4, 3.5 |
 | `core/vision/StarDetector.kt` | 별 검출·중심점, 기준 프레임 대비 Δx·Δy | ADR-002 |
 | `core/ai/Ai.kt` | AI-3 분할, AI-1 오차 모델, AI-2 힌트 반경 | 4절 |
+| `core/ai/ModelInput.kt` `core/vision/Bayer.kt` | AI-3 입력: RGGB 패킹, 세션 중앙값 차이, 정규화 (`ml/ai3/contract.json`과 같은 정의) | 4절 |
 | `core/data/SessionLogger.kt` | JSONL, 단조 시계 + UTC | 3.7, ADR-008 |
 | `core/data/UploadWorker.kt` | WorkManager 업로드 큐 + 결과 알림 | 3.1, US-4 |
 | `core/sim/Simulators.kt` | SimMount(드리프트 + 주기 오차), FakeCamera(구름·궤적), FakeSolver | 품질속성 2 |
@@ -72,9 +73,9 @@ AI-3 추론은 다음 노출과 병렬로 돌고, 끝나면 로그에 `artifact`
 | 자리 | 지금 | 바꿀 것 |
 |---|---|---|
 | `MountPort` | `SimMount` | `BtOnStepMount` — LX200 `:Sr/:Sd/:MS/:Mg…#` (3.5) |
-| `CameraPort` | `FakeCamera` (별·구름·궤적 합성) | `Camera2Raw` — 10초 RAW_SENSOR DNG |
+| `CameraPort` | `FakeCamera` (별·구름·궤적 합성) | `Camera2Raw` — 10초 RAW_SENSOR DNG. `packed = image.packRggb()`, `pixels = packed.mean()` 이라 px 단위가 센서의 1/2 해상도다: `arcsecPerPx`는 2배, 워커가 DNG 원본을 정렬할 때 로그의 dx·dy도 2배 해야 한다 |
 | `SolverPort` | `FakeSolver` | `AstapSolver` — 폰 ASTAP + 경량 카탈로그 |
-| `ArtifactSegmenter` | 타일 중앙값 + MAD (구름만 잡음) | LiteRT MobileNetV3 + LR-ASPP, `EXPECTED` model_card 검사 통과해야 적용 |
+| `ArtifactSegmenter` | 타일 중앙값 + MAD (구름만 잡음) | LiteRT 모델 (`ml/ai3`). 입력은 `ModelInput.build()`, `EXPECTED` model_card 검사 통과해야 적용 |
 | `MountErrorModel` | 가중치 0 → 예측 0, PI+드리프트로만 동작 | 서버 학습 결과 `/models/ai1/latest` 로 내려받기 |
 | 합성 워커 프레임 | npy(시뮬레이터) / rawpy 있으면 DNG | 실측 DNG + 캘리브레이션 프레임 |
 | 정렬 | 로그의 centroid dx·dy로 정수 픽셀 이동 | 서브픽셀 정렬 |
@@ -83,7 +84,7 @@ AI-3 추론은 다음 노출과 병렬로 돌고, 끝나면 로그에 `artifact`
 
 ## 검증
 
-- `./gradlew :app:testDebugUnitTest` — 13개. 3분 세션 완주(후반 늘어짐 2px 이하), 프레임 18개·가중치 18개,
+- `./gradlew :app:testDebugUnitTest` — 19개. 3분 세션 완주(후반 늘어짐 2px 이하), 프레임 18개·가중치 18개,
   로그 이벤트 수와 형식, 구름 프레임만 가중치 깎임, 사용자 중단, 같은 오류 3회 중단, 보정 상한·적분 리셋,
   고도 계산(천정 90°·항성시), AI-1 가중치 길이 검사, npy 레이아웃.
 - `python smoke.py` — 업로드 멱등, 해시 불일치 400, 작업 중복 등록 방지, SKIP LOCKED 이중 claim 방지,

@@ -7,6 +7,8 @@ import com.skygoto.core.RaDec
 import com.skygoto.core.SessionClock
 import com.skygoto.core.SolverPort
 import com.skygoto.core.ai.ArtifactSegmenter
+import com.skygoto.core.ai.MedianHistory
+import com.skygoto.core.ai.ModelInput
 import com.skygoto.core.ai.MountErrorModel
 import com.skygoto.core.ai.SolveHintProvider
 import com.skygoto.core.data.Npy
@@ -89,6 +91,9 @@ class SessionMachine(
     private var needReference = true
     private var artifactRatio = 0.0
 
+    /** AI-3 세션 중앙값용. 보정 기준(reference)은 solve마다 바뀌므로 기준을 따로 둔다. */
+    private val medianHistory = MedianHistory()
+
     fun pause() { paused = true }
     fun resume() { paused = false }
     fun cancel() { cancelled = true }
@@ -124,7 +129,6 @@ class SessionMachine(
             // 2) 위치 판별 → 슬루 오차를 한 번에 보낸다 (US-2: 화면 중심 5% 이내)
             set(SessionState.Solving)
             val first = step("capture") { camera.capture(0, config.expSec, config.iso) }
-            val sessionMedian = median(first)
             solveAndCorrect(0, first, target, log)
             needReference = true
 
@@ -193,8 +197,10 @@ class SessionMachine(
                 )
 
                 // 6) AI-3 추론은 다음 노출과 병렬 (3.4 6단계)
+                val (at, history) = medianHistory.add(frame.pixels, stars)
                 aiJobs += launch(Dispatchers.Default) {
-                    val w = segmenter.infer(frame, sessionMedian)
+                    val diff = ModelInput.medianDiff(frame.pixels, frame.width, frame.height, at.first, at.second, history)
+                    val w = segmenter.infer(diff, frame.width, frame.height)
                     artifactRatio = w.artifactRatio
                     store.saveWeight(n, Npy.float32(w.values, w.height, w.width))
                     log.artifact(n, w.artifactRatio)
@@ -297,12 +303,6 @@ class SessionMachine(
     }
 
     private fun arcsec(px: Double) = CorrectionPolicy.pxToArcsec(px, config.arcsecPerPx)
-
-    private fun median(f: Frame): Float {
-        val c = f.pixels.copyOf()
-        c.sort()
-        return c[c.size / 2]
-    }
 
     companion object {
         /** 450:1 × 400스텝 × 16 마이크로스텝 [확인 필요: 감속비 확정 후] */
