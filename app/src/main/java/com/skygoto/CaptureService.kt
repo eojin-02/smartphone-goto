@@ -50,7 +50,7 @@ class CaptureService : Service() {
         val mount = SimMount(clock)
         val camera = FakeCamera(clock, mount::errorArcsec)
         val solver = FakeSolver(clock, mount::pointing)
-        val dir = File(filesDir, "sessions/pending")
+        val dir = File(filesDir, "sessions/pending-${java.util.UUID.randomUUID()}")
         val machine = SessionMachine(mount, camera, solver, clock, FileSessionStore(dir))
         Holder.machine = machine
 
@@ -60,7 +60,13 @@ class CaptureService : Service() {
             if (id != null) {
                 // 세션 디렉터리를 id로 확정하고 업로드 큐에 넣는다
                 val finalDir = File(filesDir, "sessions/$id")
-                if (dir.exists()) dir.renameTo(finalDir)
+                if (!dir.renameTo(finalDir)) {
+                    Holder.progress.value = machine.progress.value.copy(
+                        state = SessionState.Aborted, message = "촬영 폴더 이동 실패: ${dir.name}"
+                    )
+                    stopSelf()
+                    return@launch
+                }
                 UploadWorker.enqueue(applicationContext, id, name, target.coords.raDeg, target.coords.decDeg, 18)
             }
             Holder.progress.value = Holder.progress.value.copy(

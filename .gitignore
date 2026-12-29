@@ -222,7 +222,8 @@ __marimo__/
 # Project
 .gradle/
 build/
-data/
+/data/
+/server/data/
 server.log
 local.properties
 doc.txt

@@ -81,6 +81,9 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+        Button(onClick = {
+            ctx.startActivity(android.content.Intent(ctx, RawCameraActivity::class.java))
+        }) { Text("실제 카메라 · RAW 촬영") }
         Text("오늘 밤 볼 수 있는 대상", style = MaterialTheme.typography.headlineSmall)
         Text(
             "위치 %.3f, %.3f · 고도 %d° 이상 %d개".format(lat, lon, minAlt.toInt(), visible.size),
@@ -111,7 +114,7 @@ private fun PlannerScreen(onPick: (Target) -> Unit) {
             }
         }
         Text(
-            "대상을 누르면 조준 → 보정 샷 → 10초 × 18장 촬영이 자동으로 진행된다.",
+            "시뮬레이션 · 대상을 누르면 조준 → 보정 샷 → 10초 × 18장 촬영이 자동으로 진행된다.",
             style = MaterialTheme.typography.bodySmall,
         )
     }
