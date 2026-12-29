@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="com.skygoto.astap.AstapSmoke"
+        android:targetPackage="com.skygoto" />
+    <instrumentation
+        android:name="com.skygoto.astap.AstapBenchmark"
+        android:targetPackage="com.skygoto" />
+</manifest>

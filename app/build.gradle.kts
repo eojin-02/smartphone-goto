@@ -18,6 +18,11 @@ android {
         buildConfigField("String", "API_BASE", "\"http://127.0.0.1:8080\"")
     }
 
+    // Keep regular debug builds portable when the local ARM64 solver is absent.
+    if (file("src/debug/jniLibs/arm64-v8a/libastap_cli.so").isFile) {
+        buildTypes.getByName("debug").ndk.abiFilters += "arm64-v8a"
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -27,6 +32,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlin.compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/libastap_cli.so"
+    }
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
 }
 
