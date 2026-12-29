@@ -2,4 +2,7 @@
     <instrumentation
         android:name="com.skygoto.astap.AstapSmoke"
         android:targetPackage="com.skygoto" />
+    <instrumentation
+        android:name="com.skygoto.astap.AstapBenchmark"
+        android:targetPackage="com.skygoto" />
 </manifest>

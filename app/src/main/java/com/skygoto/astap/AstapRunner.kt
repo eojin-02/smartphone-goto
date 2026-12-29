@@ -1,6 +1,7 @@
 package com.skygoto.astap
 
 import android.content.Context
+import com.skygoto.core.RaDec
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -13,7 +14,9 @@ data class AstapRun(
     val directory: File,
     val stdout: File,
     val stderr: File,
-    val fields: Map<String, String>
+    val fields: Map<String, String>,
+    val wcs: Map<String, String>,
+    val millis: Long
 ) {
     val solved get() = !timedOut && exitCode == 0 && fields["PLTSOLVD"] == "T"
 }
@@ -39,7 +42,7 @@ class AstapRunner(context: Context) {
 
     suspend fun run(
         image: File, catalogDir: File, catalog: String,
-        fovDeg: Double, radiusDeg: Double, timeoutMillis: Long
+        fovDeg: Double, radiusDeg: Double, timeoutMillis: Long, hint: RaDec? = null
     ): AstapRun = withContext(Dispatchers.IO) {
         require(image.isFile && catalogDir.isDirectory && catalog.isNotBlank())
         require(fovDeg in 0.0..180.0 && radiusDeg in 0.0..180.0 && timeoutMillis > 0)
@@ -49,12 +52,15 @@ class AstapRunner(context: Context) {
         val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "astap-").toFile()
         val stdout = File(dir, "stdout.txt")
         val stderr = File(dir, "stderr.txt")
-        val process = ProcessBuilder(
+        val args = listOf(
             binary.absolutePath, "-f", image.absolutePath,
             "-d", catalogDir.absolutePath + "/", "-D", catalog,
             "-fov", fovDeg.toString(), "-r", radiusDeg.toString(),
             "-o", File(dir, "result").absolutePath, "-log"
-        ).directory(dir).redirectOutput(stdout).redirectError(stderr).start()
+        ) + hintArgs(hint)
+        val builder = ProcessBuilder(args).directory(dir).redirectOutput(stdout).redirectError(stderr)
+        val start = System.nanoTime()
+        val process = builder.start()
         val finished = try {
             process.outputStream.close()
             runInterruptible { process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS) }
@@ -64,12 +70,12 @@ class AstapRunner(context: Context) {
                 process.waitFor()
             }
         }
-        val ini = File(dir, "result.ini")
-        val fields = if (ini.isFile) ini.useLines { lines ->
-            lines.filter { '=' in it }.associate {
-                it.substringBefore('=').trim() to it.substringAfter('=').trim()
-            }
-        } else emptyMap()
-        AstapRun(process.exitValue(), !finished, dir, stdout, stderr, fields)
+        val millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        fun header(name: String): Map<String, String> {
+            val file = File(dir, name)
+            return if (finished && file.isFile) parseHeader(file.readText()) else emptyMap()
+        }
+        AstapRun(process.exitValue(), !finished, dir, stdout, stderr,
+            header("result.ini"), header("result.wcs"), millis)
     }
 }

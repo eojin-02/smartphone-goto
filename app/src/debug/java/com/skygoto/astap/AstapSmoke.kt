@@ -1,6 +1,7 @@
 package com.skygoto.astap
 
 import android.app.Activity
+import com.skygoto.core.RaDec
 import android.app.Instrumentation
 import android.os.Bundle
 import android.os.Process
@@ -34,7 +35,11 @@ class AstapSmoke : Instrumentation() {
                     solver.solve(narrow, image, 180.0, 60000)
                 }.exceptionOrNull()
                 check(unavailable is IllegalStateException && unavailable.message.orEmpty().contains("g05"))
-                val solution = solver.solve(capture, db, 180.0, 60000)
+                val timeout = solver.solve(capture, db, 180.0, 1)
+                check(timeout.run.timedOut)
+                check(runCatching { timeout.toSolveResult() }.exceptionOrNull() is java.util.concurrent.TimeoutException)
+                report.putString("timeoutTest", "passed after ${timeout.run.millis}ms")
+                val solution = solver.solve(capture, db, 5.0, 60000, RaDec(112.5, 37.0))
                 report.putString("geometry", "fov=${solution.fovDeg} db=${solution.catalog}")
                 check(solution.catalog == "w08" && solution.fovDeg in 73.9..74.1)
                 val run = solution.run
@@ -42,6 +47,10 @@ class AstapSmoke : Instrumentation() {
                 report.putString("stdout", run.stdout.readText().takeLast(2000))
                 report.putString("stderr", run.stderr.readText().takeLast(2000))
                 report.putString("ini", run.fields.toString())
+                val parsed = solution.toSolveResult()
+                report.putString("parsed", "$parsed crota2=${run.wcs["CROTA2"]}")
+                check(parsed.millis > 0)
+                check(run.fields.getValue("CMDLINE").contains("-ra 7.5 -spd 127.0"))
                 check(run.solved && File(run.directory, "result.wcs").length() > 0)
                 check(run.fields["CRVAL1"]?.toDoubleOrNull()?.let { it in 0.0..360.0 } == true)
                 check(run.fields["CRVAL2"]?.toDoubleOrNull()?.let { it in -90.0..90.0 } == true)
