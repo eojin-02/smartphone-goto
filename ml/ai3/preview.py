@@ -1,13 +1,13 @@
-"""합성 프레임 | 중앙값 차이 채널 | 정답 레이블 미리보기 → out/preview.png"""
+"""합성 프레임 | 중앙값 차이 채널 | 정답 레이블 미리보기 → out/<version>/preview.png"""
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from synth import CLASSES, SIZE, make_frame
+from synth import BLUR, CLASSES, CONTRACT, SIZE, make_frame
 
 COL = np.array([[25, 25, 30], [70, 130, 255], [255, 60, 60], [255, 240, 0], [255, 150, 40]], np.uint8)
-KO = ["정상", "구름", "궤적", "핫픽셀", "번짐"]
+KO = ["정상", "구름", "궤적", "핫픽셀", "트레일링"]
 
 
 def stretch(a):
@@ -21,10 +21,21 @@ has_diff = np.array([np.ptp(x[4]) > 0 for x, _ in frames])
 clean = (frac[:, 1] < .01) & (frac[:, 4] < .01) & has_diff
 picks = [("궤적", np.argmax(frac[:, 2] * clean)),
          ("구름", np.argmin(np.abs(frac[:, 1] - .45) + (frac[:, 2] > 0) + ~has_diff)),
-         ("번짐", np.argmax(frac[:, 4] * (frac[:, 1] < .01) * has_diff)),
+         ("트레일링", np.argmax(frac[:, BLUR] * (frac[:, 1] < .01) * has_diff)),
          ("여러 결함", np.argmax(np.minimum(frac[:, 1], .4) * frac[:, 2] * frac[:, 4] * has_diff))]
 
-font = ImageFont.truetype("C:/Windows/Fonts/malgun.ttf", 22)
+
+
+def load_font(size):
+    for name in ("malgun.ttf", "AppleSDGothicNeo.ttc", "NanumGothic.ttf", "NotoSansCJK-Regular.ttc"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size)  # 한글은 네모로 나올 수 있지만 그림은 나온다
+
+
+font = load_font(22)
 P, H = 10, 44
 img = Image.new("RGB", (3 * (SIZE + P) + P, H * 2 + len(picks) * (SIZE + P + H)), (12, 12, 15))
 d = ImageDraw.Draw(img)
@@ -45,6 +56,6 @@ for r, (name, i) in enumerate(picks):
         d.text((px, top + 6), t, font=font, fill="white")
         img.paste(Image.fromarray(a), (px, top + H))
     print(name, int(i), frac[i].round(4))
-out = Path(__file__).parent / "out" / "preview.png"
-out.parent.mkdir(exist_ok=True)
+out = Path(__file__).parent / "out" / CONTRACT["version"] / "preview.png"
+out.parent.mkdir(parents=True, exist_ok=True)
 img.save(out)
