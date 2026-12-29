@@ -232,3 +232,6 @@ __pycache__/
 .kotlin/
 *.log
 /*.png
+
+# Local ASTAP debug inputs
+/app/src/debug/assets/astap/
