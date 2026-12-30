@@ -267,6 +267,27 @@ internal class Viewfinder(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18),0,dp(18),dp(12))
             addView(input); addView(bar)
+            if (i == 1 && hi >= 1.0) {
+                addView(TextView(ctx).apply { text = "초 단위 직접 입력 또는 선택 · 최대 ${hi}초" })
+                val grid = GridLayout(ctx).apply { columnCount = 4 }
+                for (sec in listOf(1,5,10,15,30,60,120,210)) {
+                    if (sec.toDouble() !in lo..hi) continue
+                    grid.addView(Button(ctx).apply {
+                        text = "${sec}초"
+                        textSize = 12f
+                        minWidth = 0
+                        setPadding(0,0,0,0)
+                        setOnClickListener {
+                            input.setText(sec.toString())
+                            if (hi > lo) bar.progress = (bar.max * ln(sec/lo) / ln(hi/lo)).roundToInt()
+                        }
+                    }, GridLayout.LayoutParams().apply {
+                        width = 0
+                        columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    })
+                }
+                addView(grid)
+            }
         }
         val dialog = AlertDialog.Builder(ctx).setTitle(title).setView(content)
             .setNegativeButton("취소",null).setPositiveButton("적용",null).show()
