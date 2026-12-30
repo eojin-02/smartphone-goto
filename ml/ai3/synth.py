@@ -126,6 +126,18 @@ def noise_field(r: np.random.Generator, shape: tuple, frac: float, sigma: float)
     return np.fft.irfft2(np.fft.rfft2(n) * spec, s=(h, w)).astype(np.float32)
 
 
+def block_median(a: np.ndarray, b: int = 32) -> np.ndarray:
+    """별을 뺀 완만한 배경: b px 블록 중앙값을 선형 보간으로 원래 크기까지 늘린다."""
+    out = a
+    for axis in (0, 1):
+        n = out.shape[axis]
+        edges = np.linspace(0, n, max(n // b, 1) + 1).astype(int)
+        mid = (edges[:-1] + edges[1:] - 1) / 2
+        blocks = np.stack([np.median(np.take(out, range(i, j), axis), axis) for i, j in zip(edges, edges[1:])], axis)
+        out = np.apply_along_axis(lambda v: np.interp(np.arange(n), mid, v), axis, blocks)
+    return out.astype(np.float32)
+
+
 def dilate(m: np.ndarray) -> np.ndarray:
     p = np.pad(m, 1)
     return np.logical_or.reduce([p[1 + i:p.shape[0] - 1 + i, 1 + j:p.shape[1] - 1 + j]
@@ -148,7 +160,7 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
     area = h * w / SIZE**2
     shifted = kind == "shifted"
     gain = r.uniform(2.0, 4.0) if shifted else r.uniform(.3, 2.0)
-    sky = r.uniform(30, 600)
+    sky = math.exp(r.uniform(math.log(100), math.log(1500)))  # 주 촬영지가 도심: 하늘 배경이 밝다
     read = r.uniform(8, 14) if shifted else r.uniform(2, 8)
     color = np.array([r.uniform(.45, .8), 1, 1, r.uniform(.5, .9)], np.float32)[:, None, None]
     label = np.zeros((h, w), np.uint8)
@@ -167,8 +179,8 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
     psf = 1.0
     if background is None:
         a = r.uniform(0, 2 * np.pi)
-        base = sky * (1 + r.uniform(0, .25) * ((xx * math.cos(a) + yy * math.sin(a)) / max(h, w)))
-        if r.random() < .35:
+        base = sky * (1 + r.uniform(0, .5) * ((xx * math.cos(a) + yy * math.sin(a)) / max(h, w)))
+        if r.random() < .15:  # 도심에서는 은하수가 거의 안 보인다
             base = base + noise * r.uniform(.5, 3) * fractal(r, h, w, 256) ** 2
         n = int(r.integers(60, 700) * area)
         stars = np.stack([r.uniform(0, w, n), r.uniform(0, h, n),
@@ -177,6 +189,8 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
         # 렌즈 비네팅: 실제 Fold6는 가장자리가 중앙보다 약 70% 어둡다. 센서에 고정
         r2 = (xx / w - r.uniform(.4, .6)) ** 2 + (yy / h - r.uniform(.4, .6)) ** 2
         vig = 1 - (r.uniform(.65, .8) if kind == "vignette" else r.uniform(0, .75)) * (r2 / r2.max())
+    # 구름 뒤에서 가려지고 구름 빛으로 메워지는 하늘. 실제 배경은 별을 빼려고 32px 블록 중앙값을 쓴다
+    sky_only = base if background is None else block_median(base)
     local = np.sqrt(np.maximum(base * vig, 0) * gain + read**2) if background is None else np.full((h, w), noise)
 
     # 별 후광·화면 밖 불빛: 매 프레임 같은 자리라 가중 합성으로 못 없앤다 → 레이블 없는 어려운 음성
@@ -190,7 +204,8 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
             rad = r.uniform(60, 160) if edge else r.uniform(8, 45)
             glow += noise * r.uniform(8, 150) / (1 + ((xx - cx) ** 2 + (yy - cy) ** 2) / rad**2 * 4) ** 2
 
-    # 구름: 별빛을 가리고(소광) 광해를 반사해 밝아지거나, 어두운 곳에선 어두워진다
+    # 구름: 별빛은 가리고, 도시 불빛을 반사해 하늘 배경보다 밝다. 도심에서도 드물게(5%) 배경보다 어둡다.
+    # 배경은 정확히 op * glare 만큼 변하므로, 레이블이 붙은 구름은 항상 눈에 보이는 밝기 차이가 있다
     cloud = np.zeros((h, w), np.float32)
     trans = np.ones((h, w), np.float32)
     cloudy = r.random() < .5
@@ -200,14 +215,16 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
         f = fractal(r, h, w + DRIFT, r.uniform(128, 1024))
         op = np.clip((f - r.uniform(.2, .65)) / r.uniform(.1, .4), 0, 1)
         depth = r.uniform(.3, .95)
-        glare = noise * r.uniform(3, 40) * (1 if r.random() < .8 else -.3)
+        glare = noise * r.uniform(3, 40) * (1 if r.random() < .95 else -.3)
 
         def cloud_at(shift, amount=1.):
             o = amount * op[:, shift:shift + w]
-            return 1 - o * depth, np.maximum(o * glare, -.6 * base)
+            t = 1 - o * depth
+            change = np.maximum(o * glare, -.6 * sky_only)
+            return t, change + (1 - t) * sky_only, change  # 투과율, 더할 빛, 배경의 실제 밝기 변화
 
-        trans, cloud = cloud_at(0)
-        label[np.abs(cloud * vig) > 1.5 * local] = CLOUD
+        trans, cloud, change = cloud_at(0)
+        label[np.abs(change * vig) > 1.5 * local] = CLOUD
 
     # 트레일링: 노출 중 추적 오차로 이 프레임의 별만 선으로 번진다. 지난 프레임은 멀쩡하다
     theta, length = 0., 0.
@@ -267,7 +284,7 @@ def make_frame(r: np.random.Generator, kind: str = "train", size: int | tuple[in
         for i in range(m):
             ox, oy = jump + r.normal(0, .7, 2)
             c = cover * r.uniform(.5, 1)
-            t_i, c_i = cloud_at(int(r.integers(10, 80)) * (i + 1), c) if cloudy else (1., 0.)
+            t_i, c_i, _ = cloud_at(int(r.integers(10, 80)) * (i + 1), c) if cloudy else (1., 0., 0.)
             if background is None:
                 img = ((base + draw_stars(h, w, stars, psf, ox, oy)) * t_i + c_i) * vig + glow * t_i
                 std = np.sqrt((np.maximum(color * img, 1) * gain + read**2).sum(0)) / 4
@@ -341,6 +358,12 @@ def self_check() -> None:
     # 번짐은 광량을 보존한다
     s = np.array([[64., 64., 100.]])
     assert abs(draw_stars(128, 128, s, 1.2, 0, 0, .7, 9).sum() / draw_stars(128, 128, s, 1.2, 0, 0).sum() - 1) < 1e-3
+
+    # 구름 레이블은 지난 프레임과 비교해 실제로 밝기가 다르다 (기록 없는 첫 프레임은 뺀다)
+    seen_cloud = [abs(np.median(x[4][y == CLOUD]) - np.median(x[4][y == OK])) for x, y in zip(X, Y)
+                  if np.ptp(x[4]) > 0 and .05 < (y == CLOUD).mean() < .5]
+    print(f"구름 타일 {len(seen_cloud)}개, 차이 채널 대비 중앙값 {np.median(seen_cloud):.1f}σ")
+    assert len(seen_cloud) >= 5 and np.median(seen_cloud) > 1.5
 
     # 직사각형 크기와 실제 배경 인터페이스
     x, y = make_frame(np.random.default_rng(5), size=(300, 520))
