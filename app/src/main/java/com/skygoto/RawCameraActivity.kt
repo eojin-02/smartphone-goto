@@ -177,12 +177,21 @@ class RawCameraActivity : Activity() {
                     ?.maxByOrNull { it.width * it.height } ?: continue
                 val sensitivity = c[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE] ?: continue
                 val times = c[CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE] ?: continue
-                val maxTime = minOf(times.upper, c[CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION] ?: times.upper)
+                val advertised = minOf(times.upper, c[CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION] ?: times.upper)
                 val first = !options.ready
                 val output = options.configure(c, map)
-                info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초"
+                // Only this RAW configuration was tested beyond the reported range.
+                val extended = android.os.Build.MODEL == "SM-F956N" && id == "0" &&
+                    !output.jpeg && output.size.width == 4080 && output.size.height == 3060
+                val maxTime = if (extended) maxOf(advertised, 210_000_000_000L) else advertised
+                info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초" +
+                    if (extended) " · RAW 장노출 실험" else ""
                 if (first) iso.setText(sensitivity.clamp(prior?.iso ?: 800).toString())
-                if (first) seconds.setText(java.math.BigDecimal.valueOf(((prior?.seconds ?: 10.0) * 1e9).toLong().coerceIn(times.lower, maxTime), 9)
+                val previous = if (first) prior?.seconds ?: 0.15
+                    else seconds.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.15
+                val adjusted = (previous * 1e9).toLong().coerceIn(times.lower, maxTime)
+                if (previous > maxTime / 1e9) Toast.makeText(this, "현재 형식의 최대 노출 ${maxTime / 1e9}초로 조정했습니다.", Toast.LENGTH_LONG).show()
+                seconds.setText(java.math.BigDecimal.valueOf(adjusted, 9)
                     .stripTrailingZeros().toPlainString())
                 preview.holder.setFixedSize(size.width, size.height)
                 val rotated = (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) % 180 != 0
@@ -239,6 +248,17 @@ class RawCameraActivity : Activity() {
                 } catch (e: Exception) { fail("미리보기 설정 실패: ${e.message}") }
             }
         }
+        var deadline = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                if (closed) return
+                val left = (deadline - android.os.SystemClock.elapsedRealtime() + 999) / 1000
+                val label = if (left > 0) "예상 잔여 ${left}초" else "카메라 응답 대기"
+                val line = "${saved + 1}/$total · $label" + if (stopping.get()) " · 저장 후 중지" else ""
+                ui { status.text = line }
+                handler.postDelayed(this, 1000)
+            }
+        }
         val timeout = Runnable { fail("촬영 시간 초과 · 이미지 ${image != null}, 센서 정보 ${metadata != null}") }
 
         fun ui(action: () -> Unit) = runOnUiThread { if (active === this && !closed) action() }
@@ -247,6 +267,7 @@ class RawCameraActivity : Activity() {
             closed = true
             handler.post {
                 handler.removeCallbacks(timeout)
+                handler.removeCallbacks(tick)
                 session?.close()
                 device?.close()
                 image?.close()
@@ -337,9 +358,15 @@ class RawCameraActivity : Activity() {
                 request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                 request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
                 request.set(CaptureRequest.SENSOR_SENSITIVITY, gain)
-                handler.postDelayed(timeout, exposure / 1_000_000 + 20000)
+                if (exposure >= 1_000_000_000L) {
+                    session?.stopRepeating()
+                    deadline = android.os.SystemClock.elapsedRealtime() + exposure / 1_000_000
+                    handler.post(tick)
+                }
+                handler.postDelayed(timeout, exposure / 1_000_000 + 35000)
                 checkNotNull(session).capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                        handler.removeCallbacks(tick)
                         ui { status.text = "센서 응답 수신 · 사진 처리 중" }
                         metadata = result
                         saveIfReady()
@@ -393,14 +420,18 @@ class RawCameraActivity : Activity() {
                     }
                 }
                 saved++
-                if (saved < total && !stopping.get()) capture()
+                val reported = result[CaptureResult.SENSOR_EXPOSURE_TIME]
+                val mismatch = exposure >= 1_000_000_000L &&
+                    (reported == null || kotlin.math.abs(reported - exposure) > exposure / 100)
+                if (!mismatch && saved < total && !stopping.get()) capture()
                 else ui {
+                    if (exposure >= 1_000_000_000L) refresh()
                     controls(true, false)
-                    notifyCapture("$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초")
+                    val detail = if (reported == null) "미확인" else "${reported / 1e9}초"
+                    notifyCapture("요청 ${exposure / 1e9}초 · 보고 $detail · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}\n" +
+                        (if (mismatch) "노출 확인 필요 · " else "") + "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name")
                 }
             } catch (e: Exception) { fail("사진 저장 실패: ${e.message}") }
         }
     }
 }
-
-
