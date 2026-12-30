@@ -99,7 +99,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
                     .distinct().map { Output(fmt, it) }.sortedByDescending { it.mp }
             }
             val missing = listOf(24, 50).filter { n -> outputs.none { it.near(n) } }
-            note.text = (if (missing.isEmpty()) "" else missing.joinToString(" · ") { "${it}M" } + " 미지원 (현재 렌즈)\n") +
+            note.text = (if (missing.isEmpty()) "" else missing.joinToString(" · ") { "${it}M" } + " 일반 모드 목록에 없음\n") +
                 "RAW는 원본 센서 데이터를 저장해 배율과 색감이 미리보기와 다를 수 있습니다. 적용된 사진은 JPEG를 선택하세요."
             quality.fill(outputs.map { it.toString() }) { if (index != it) { index = it; onFormat() } }
             val max = c[C.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f

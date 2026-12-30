@@ -64,6 +64,7 @@ class RawCameraActivity : Activity() {
         panel.setBackgroundColor(0xff0c1626.toInt())
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
+        button("카메라 사양 진단") { CameraDiagnostics.show(this, manager, active?.device?.id) }
         preview = SurfaceView(this)
 
         status = TextView(this).apply { text = "카메라 연결 중" }
