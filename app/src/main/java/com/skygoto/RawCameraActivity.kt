@@ -37,6 +37,7 @@ class RawCameraActivity : Activity() {
     private var demoMode = false
     private var active: CameraRun? = null
     private var resumed = false
+    private var wasExtended = false
     private var asked = false
     private lateinit var frameTest: CheckBox
     private lateinit var burstTest: CheckBox
@@ -88,7 +89,7 @@ class RawCameraActivity : Activity() {
             panel.addView(this)
         }
         burstTest = CheckBox(this).apply {
-            text = "버스트 실험 (RAW 2~3장 · 1초 이상)"
+            text = "버스트 연사 (RAW 2~100장 · 1초 이상)"
             panel.addView(this)
         }
         preview = SurfaceView(this)
@@ -118,7 +119,7 @@ class RawCameraActivity : Activity() {
         start = Button(this).apply {
             setOnClickListener { active?.begin() ?: notifyCapture("카메라를 다시 연결하세요") }
         }
-        stop = button("타이머 취소 / 현재 사진 저장 후 중지") {
+        stop = button("촬영 중지 (버스트는 미저장분 취소)") {
             active?.let { run ->
                 run.stopping.set(true)
                 run.handler.post {
@@ -225,6 +226,10 @@ class RawCameraActivity : Activity() {
                 // Only this RAW configuration was tested beyond the reported range.
                 val extended = android.os.Build.MODEL == "SM-F956N" && id == "0" &&
                     !output.jpeg && output.size.width == 4080 && output.size.height == 3060
+                if (first || (extended && !wasExtended)) {
+                    burstTest.isChecked = extended
+                }
+                wasExtended = extended
                 val maxTime = if (extended) maxOf(advertised, 210_000_000_000L) else advertised
                 info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초" +
                     if (extended) " · RAW 장노출 실험" else ""
@@ -318,7 +323,7 @@ class RawCameraActivity : Activity() {
             override fun run() {
                 if (closed) return
                 val left = (deadline - android.os.SystemClock.elapsedRealtime() + 999) / 1000
-                val label = if (burst) "버스트 요청 후 ${elapsed() / 1000}초"
+                val label = if (burst) "버스트 · 남은 시간 약 ${((exposure / 1_000_000 * total - elapsed() + 999) / 1000).coerceAtLeast(0)}초"
                     else if (left > 0) "예상 잔여 ${left}초" else "카메라 응답 대기 +${(elapsed() - exposure / 1_000_000).coerceAtLeast(0) / 1000}초"
                 val line = "${saved + 1}/$total · $label" + if (stopping.get()) " · 저장 후 중지" else ""
                 ui { status.text = line }
@@ -363,18 +368,7 @@ class RawCameraActivity : Activity() {
                 device = camera
                 try {
                     val surface = preview.holder.surface
-                    reader.setOnImageAvailableListener({ source ->
-                        if (!closed) try {
-                            val next = source.acquireNextImage() ?: return@setOnImageAvailableListener
-                            if (!inFlight || photos.containsKey(next.timestamp)) {
-                                next.close()
-                                if (inFlight) fail("중복 이미지 타임스탬프")
-                                return@setOnImageAvailableListener
-                            }
-                            photos[next.timestamp] = next to elapsed()
-                            drain()
-                        } catch (e: Exception) { fail("사진 수신 실패: ${e.message}") }
-                    }, handler)
+                    reader.setOnImageAvailableListener({ drain() }, handler)
                     camera.createCaptureSession(listOf(surface, reader.surface), object : CameraCaptureSession.StateCallback() {
                         override fun onConfigureFailed(s: CameraCaptureSession) = fail("이 해상도에서 미리보기 불가 · 다른 해상도를 선택하세요")
                         override fun onConfigured(s: CameraCaptureSession) {
@@ -399,10 +393,10 @@ class RawCameraActivity : Activity() {
                 status.text = "지원 범위 안의 ISO, 노출 시간과 1~100 사이의 장수를 입력하세요."
                 return
             }
-            val useBurst = burstTest.isChecked && !output.jpeg
+            val useBurst = burstTest.isChecked && !output.jpeg && n >= 2 && ns >= 1_000_000_000L
             val forceFrame = frameTest.isChecked && canSetFrame && !output.jpeg
-            if ((useBurst && n !in 2..3) || ((forceFrame || useBurst) && ns < 1_000_000_000L)) {
-                notifyCapture("실험은 RAW 1초 이상, 버스트는 연속 2~3장으로 설정하세요.")
+            if (forceFrame && ns < 1_000_000_000L) {
+                notifyCapture("프레임 시간 직접 지정은 RAW 1초 이상에서만 가능합니다.")
                 return
             }
             val config = readSettings() ?: return
@@ -502,6 +496,20 @@ class RawCameraActivity : Activity() {
 
         fun drain() {
             while (!closed && inFlight) {
+                // A callback may fire while all reader slots are occupied. Retry after
+                // each saved pair, without waiting for another image notification.
+                try {
+                    while (photos.size < reader.maxImages) {
+                        val next = reader.acquireNextImage() ?: break
+                        if (photos.containsKey(next.timestamp)) {
+                            next.close()
+                            return fail("중복 이미지 타임스탬프")
+                        }
+                        photos[next.timestamp] = next to elapsed()
+                    }
+                } catch (e: Exception) {
+                    return fail("사진 수신 실패: ${e.message}")
+                }
                 val index = saved
                 val (result, received) = results[index] ?: return
                 val stamp = result[CaptureResult.SENSOR_TIMESTAMP] ?: return fail("센서 시간 누락")
@@ -577,6 +585,11 @@ class RawCameraActivity : Activity() {
                     (reported == null || kotlin.math.abs(reported - exposure) > exposure / 100)
                 anyMismatch = anyMismatch || mismatch
                 if (burst && saved < total) {
+                    if (mismatch) {
+                        inFlight = false
+                        runCatching { session?.abortCaptures() }
+                        return fail("노출 불일치 · $saved/$total 저장 후 중지 · 설정에서 다시 연결하세요")
+                    }
                     armTimeout()
                     handler.post(tick)
                     return
@@ -590,7 +603,10 @@ class RawCameraActivity : Activity() {
                     notifyCapture("요청 ${exposure / 1e9}초 · 보고 $detail · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}\n" +
                         (if (anyMismatch) "노출 확인 필요 · " else "") + "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name")
                 }
-            } catch (e: Exception) { fail("사진 저장 실패: ${e.message}") }
+            } catch (e: Exception) {
+                inFlight = false
+                fail("사진 저장 실패 · $saved/$total 저장 완료: ${e.message}")
+            }
         }
     }
 }
