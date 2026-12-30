@@ -110,7 +110,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
                 if (limit > 0 && R.CONTROL_AF_MODE_OFF in af) add(R.CONTROL_AF_MODE_OFF)
             }.ifEmpty { listOf(-1) }
             distances = if (limit > 0) (0..100).map { limit * it / 100f } else listOf(0f)
-            distance.fill(distances.mapIndexed { i, d -> if (i == 0) "∞  무한대" else "$i% · %.2f".format(d) }) { onChange() }
+            distance.fill(distances.mapIndexed { i, d -> if (i == 0) "∞  무한대" else "$i%% · %.2f".format(d) }) { onChange() }
             focus.fill(modes.map { when(it) { -1 -> "고정 초점"; 0 -> "수동"; else -> "자동" } }) {
                 distance.isEnabled = focus.isEnabled && manual() || modes.size == 1 && manual()
                 onChange()
