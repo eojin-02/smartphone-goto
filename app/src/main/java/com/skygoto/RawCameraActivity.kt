@@ -18,6 +18,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Foreground-only sensor test, independent of mount and simulated sessions. */
 class RawCameraActivity : Activity() {
     private val manager by lazy { getSystemService(CameraManager::class.java) }
+    private lateinit var finder: Viewfinder
+    override fun onBackPressed() {
+        if (!finder.dismiss()) super.onBackPressed()
+    }
     private lateinit var preview: SurfaceView
     private lateinit var info: TextView
     private lateinit var status: TextView
@@ -61,8 +65,8 @@ class RawCameraActivity : Activity() {
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
         preview = SurfaceView(this)
-        panel.addView(preview, -1, (240 * resources.displayMetrics.density).toInt())
-        status = label("화면을 벗어나면 연속 촬영이 종료됩니다.")
+
+        status = TextView(this).apply { text = "카메라 연결 중" }
         iso = field("ISO", "800")
         seconds = field("노출 시간 (초)", "10")
         count = field("촬영 장수 (1~100)", prior?.frames?.toString() ?: "1")
@@ -84,29 +88,15 @@ class RawCameraActivity : Activity() {
             ShotSettings.prefs(this).edit().clear().apply()
             recreate()
         }
-        start = button("촬영 시작") {
-            val config = readSettings()
-            if (config != null) android.app.AlertDialog.Builder(this).setTitle("실제 촬영 확인")
-                .setMessage(config.summary(false) + "\n" + options.describe())
-                .setPositiveButton("시작") { _, _ -> active?.begin() ?: notifyCapture("카메라 연결이 끊겼습니다. 다시 연결하세요.") }
-                .setNegativeButton("취소", null).show()
+        start = Button(this).apply {
+            setOnClickListener { active?.begin() ?: notifyCapture("카메라를 다시 연결하세요") }
         }
-        val feedback = label("촬영 결과가 여기에 표시됩니다.").apply {
-            setTextColor(0xff91caff.toInt())
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        status.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                feedback.text = s
-                android.util.Log.i("SkyCapture", s.toString())
-            }
-        })
         stop = button("타이머 취소 / 현재 사진 저장 후 중지") {
             active?.stopping?.set(true)
             stop.isEnabled = false
         }
+        stop.visibility = View.GONE
+        finder = Viewfinder(this, preview, panel, options, listOf(iso, seconds, count), status, start, stop)
         controls(false, false)
         button("카메라 다시 연결") { closeRun(); asked = false; connect() }
         preview.holder.addCallback(object : SurfaceHolder.Callback {
@@ -114,7 +104,10 @@ class RawCameraActivity : Activity() {
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, height: Int) {}
             override fun surfaceDestroyed(h: SurfaceHolder) = closeRun()
         })
-        setContentView(ScrollView(this).apply { addView(panel) })
+        setContentView(finder.root)
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
     }
 
     private fun readSettings(): ShotSettings? {
@@ -136,6 +129,7 @@ class RawCameraActivity : Activity() {
     }
 
     private fun controls(ready: Boolean, busy: Boolean) {
+        finder.state(ready, busy)
         start.text = if (busy) "촬영 중" else "촬영 시작"
         saveButton.isEnabled = !busy && (ready || demoMode)
         resetButton.isEnabled = !busy
@@ -165,6 +159,7 @@ class RawCameraActivity : Activity() {
         if (!resumed || active != null || !preview.holder.surface.isValid) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             info.text = "카메라 권한이 필요합니다. 허용 후 다시 연결하세요."
+            status.text = "설정에서 카메라 권한을 허용하세요"
             if (!asked) { asked = true; requestPermissions(arrayOf(Manifest.permission.CAMERA), 7) }
             return
         }
@@ -189,8 +184,10 @@ class RawCameraActivity : Activity() {
                 if (first) seconds.setText(java.math.BigDecimal.valueOf(((prior?.seconds ?: 10.0) * 1e9).toLong().coerceIn(times.lower, maxTime), 9)
                     .stripTrailingZeros().toPlainString())
                 preview.holder.setFixedSize(size.width, size.height)
-                preview.layoutParams = LinearLayout.LayoutParams((preview.layoutParams.height * size.height) / size.width,
-                    preview.layoutParams.height).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                val rotated = (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) % 180 != 0
+                finder.resize(if (rotated) size.height.toFloat()/size.width else size.width.toFloat()/size.height)
+                finder.limits = listOf(sensitivity.lower.toDouble() to sensitivity.upper.toDouble(),
+                    times.lower / 1e9 to maxTime / 1e9, 1.0 to 100.0)
                 val run = CameraRun(c, output, sensitivity, times.lower..maxTime)
                 active = run
                 manager.openCamera(id, run.callback, run.handler)
@@ -200,6 +197,8 @@ class RawCameraActivity : Activity() {
             saveButton.isEnabled = true
             if (prior == null) count.setText("18")
             options.demo()
+            finder.update()
+            status.text = "설정 체험 모드 · 실기 촬영 미지원"
             iso.isEnabled = true; seconds.isEnabled = true; count.isEnabled = true
             info.text = "RAW와 수동 노출을 함께 지원하는 후면 카메라가 없습니다. 실제 기기에서 확인하세요."
         } catch (e: Exception) { closeRun(); status.text = "연결 실패: ${e.message}" }
@@ -386,6 +385,7 @@ class RawCameraActivity : Activity() {
                         data.clear()
                         data.put(MediaStore.Images.Media.IS_PENDING, 0)
                         check(contentResolver.update(uri, data, null, null) == 1)
+                        finder.rememberPhoto(uri)
                     } catch (e: Exception) {
                         contentResolver.delete(uri, null, null)
                         throw e
@@ -401,4 +401,5 @@ class RawCameraActivity : Activity() {
         }
     }
 }
+
 

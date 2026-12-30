@@ -31,6 +31,13 @@ internal class CameraOptions(private val panel: LinearLayout) {
         return "${v[0]} · ${v[1]} · WB ${v[2]} · 초점 ${v[4]}" +
             if (v[4] == "수동") " ${v[5]}" else ""
     }
+    var display: () -> Unit = {}
+    fun items(i: Int) = (0 until rows[i].count).map { rows[i].getItemAtPosition(it).toString() }
+    fun position(i: Int) = rows[i].selectedItemPosition.coerceAtLeast(0)
+    fun select(i: Int, n: Int) {
+        if (n in 0 until rows[i].count) rows[i].setSelection(n)
+    }
+    fun ratioAt(i: Int) = ratios.getOrNull(i) ?: (i + 1).coerceAtLeast(1).toFloat()
     private val quality = row("파일 형식 · 해상도")
     private val zoom = row("배율")
     private val wb = row("화이트밸런스")
@@ -58,7 +65,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(p: AdapterView<*>?) {}
             override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
-                if (i >= 0) change(i)
+                if (i >= 0) { change(i); display() }
             }
         }
     }
@@ -136,3 +143,4 @@ internal class CameraOptions(private val panel: LinearLayout) {
         }
     }
 }
+
