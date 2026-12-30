@@ -31,6 +31,13 @@ internal class CameraOptions(private val panel: LinearLayout) {
         return "${v[0]} · ${v[1]} · WB ${v[2]} · 초점 ${v[4]}" +
             if (v[4] == "수동") " ${v[5]}" else ""
     }
+    var display: () -> Unit = {}
+    fun items(i: Int) = (0 until rows[i].count).map { rows[i].getItemAtPosition(it).toString() }
+    fun position(i: Int) = rows[i].selectedItemPosition.coerceAtLeast(0)
+    fun select(i: Int, n: Int) {
+        if (n in 0 until rows[i].count) rows[i].setSelection(n)
+    }
+    fun ratioAt(i: Int) = ratios.getOrNull(i) ?: (i + 1).coerceAtLeast(1).toFloat()
     private val quality = row("파일 형식 · 해상도")
     private val zoom = row("배율")
     private val wb = row("화이트밸런스")
@@ -58,7 +65,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(p: AdapterView<*>?) {}
             override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
-                if (i >= 0) change(i)
+                if (i >= 0) { change(i); display() }
             }
         }
     }
@@ -92,7 +99,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
                     .distinct().map { Output(fmt, it) }.sortedByDescending { it.mp }
             }
             val missing = listOf(24, 50).filter { n -> outputs.none { it.near(n) } }
-            note.text = (if (missing.isEmpty()) "" else missing.joinToString(" · ") { "${it}M" } + " 미지원 (현재 렌즈)\n") +
+            note.text = (if (missing.isEmpty()) "" else missing.joinToString(" · ") { "${it}M" } + " 일반 모드 목록에 없음\n") +
                 "RAW는 원본 센서 데이터를 저장해 배율과 색감이 미리보기와 다를 수 있습니다. 적용된 사진은 JPEG를 선택하세요."
             quality.fill(outputs.map { it.toString() }) { if (index != it) { index = it; onFormat() } }
             val max = c[C.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f
@@ -110,7 +117,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
                 if (limit > 0 && R.CONTROL_AF_MODE_OFF in af) add(R.CONTROL_AF_MODE_OFF)
             }.ifEmpty { listOf(-1) }
             distances = if (limit > 0) (0..100).map { limit * it / 100f } else listOf(0f)
-            distance.fill(distances.mapIndexed { i, d -> if (i == 0) "∞  무한대" else "$i% · %.2f".format(d) }) { onChange() }
+            distance.fill(distances.mapIndexed { i, d -> if (i == 0) "∞  무한대" else "$i%% · %.2f".format(d) }) { onChange() }
             focus.fill(modes.map { when(it) { -1 -> "고정 초점"; 0 -> "수동"; else -> "자동" } }) {
                 distance.isEnabled = focus.isEnabled && manual() || modes.size == 1 && manual()
                 onChange()
@@ -136,3 +143,4 @@ internal class CameraOptions(private val panel: LinearLayout) {
         }
     }
 }
+
