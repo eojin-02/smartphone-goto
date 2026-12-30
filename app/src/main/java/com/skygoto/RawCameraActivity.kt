@@ -1,5 +1,6 @@
 package com.skygoto
 
+import com.skygoto.core.data.DngUploadWorker
 import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
@@ -41,6 +42,7 @@ class RawCameraActivity : Activity() {
     private var asked = false
     private lateinit var frameTest: CheckBox
     private lateinit var burstTest: CheckBox
+    private lateinit var autoUpload: CheckBox
     private lateinit var nrTest: CheckBox
     private val traces = mutableListOf<String>()
 
@@ -79,6 +81,30 @@ class RawCameraActivity : Activity() {
         options = CameraOptions(panel)
         options.onFormat = { closeRun(); connect() }
         options.onChange = { active?.refresh() }
+        val uploads = DngUploadWorker.prefs(this)
+        autoUpload = CheckBox(this).apply {
+            text = "촬영 완료 후 RAW 원본 자동 업로드 (USB · 로컬 서버)"
+            isChecked = uploads.getBoolean("enabled", false)
+            setOnCheckedChangeListener { _, enabled -> uploads.edit().putBoolean("enabled", enabled).apply() }
+            panel.addView(this)
+        }
+        button("최근 RAW 업로드 상태") {
+            val id = uploads.getString("last", null)
+            if (id == null) notifyCapture("아직 업로드한 촬영이 없습니다.")
+            else {
+                val state = uploads.getString(id, "전송 대기") ?: ""
+                val dialog = android.app.AlertDialog.Builder(this).setTitle("최근 RAW 업로드")
+                    .setMessage("$state\n$id\n전송이 끝날 때까지 원본을 유지하세요.")
+                    .setPositiveButton("닫기", null)
+                if (!state.startsWith("업로드 완료")) dialog.setNeutralButton("다시 요청") { _, _ ->
+                    val ids = uploads.getString("photos", "")!!.split(",").mapNotNull { it.toLongOrNull() }
+                    if (ids.isNotEmpty()) runCatching { DngUploadWorker.enqueue(this, ids.toLongArray(), id) }
+                        .onSuccess { notifyCapture("이미 대기 중인 작업은 유지됩니다.") }
+                        .onFailure { notifyCapture("업로드 등록 실패") }
+                }
+                dialog.show()
+            }
+        }
         label("관측 탭의 가상 촬영에는 노출, ISO, 장수, 타이머가 적용됩니다.")
         saveButton = button("설정 저장") {
             val config = readSettings()
@@ -192,6 +218,7 @@ class RawCameraActivity : Activity() {
     private fun controls(ready: Boolean, busy: Boolean) {
         finder.state(ready, busy)
         val raw = ready && !busy && active?.output?.jpeg == false
+        autoUpload.isEnabled = raw
         burstTest.isEnabled = raw
         frameTest.isEnabled = raw && active?.canSetFrame == true
         if (ready && !busy) {
@@ -330,6 +357,8 @@ class RawCameraActivity : Activity() {
         var frameNs: Long? = null
         var burst = false
         var inFlight = false
+        var uploadRaw = false
+        val savedIds = mutableListOf<Long>()
         var anyMismatch = false
         // Both callbacks run on the camera handler. Never assume which stream arrives first.
         val photos = mutableMapOf<Long, Pair<Image, Long>>()
@@ -421,6 +450,7 @@ class RawCameraActivity : Activity() {
                 status.text = "지원 범위 안의 ISO, 노출 시간과 1~100 사이의 장수를 입력하세요."
                 return
             }
+            val upload = !output.jpeg && autoUpload.isChecked
             val useBurst = burstTest.isChecked && !output.jpeg && n >= 2 && ns >= 1_000_000_000L
             val forceFrame = frameTest.isChecked && canSetFrame && !output.jpeg
             if (forceFrame && ns < 1_000_000_000L) {
@@ -441,6 +471,8 @@ class RawCameraActivity : Activity() {
                 exposure = ns
                 total = n
                 saved = 0
+                savedIds.clear()
+                uploadRaw = upload
                 burst = useBurst
                 frameNs = if (forceFrame) ns + 1_000_000L else null
                 anyMismatch = false
@@ -592,6 +624,7 @@ class RawCameraActivity : Activity() {
                         data.put(MediaStore.Images.Media.IS_PENDING, 0)
                         check(contentResolver.update(uri, data, null, null) == 1)
                         finder.rememberPhoto(uri)
+                        if (uploadRaw) savedIds.add(android.content.ContentUris.parseId(uri))
                     } catch (e: Exception) {
                         contentResolver.delete(uri, null, null)
                         throw e
@@ -624,12 +657,22 @@ class RawCameraActivity : Activity() {
                 }
                 inFlight = false
                 if (!burst && !mismatch && saved < total && !stopping.get()) capture()
-                else ui {
-                    if (exposure >= 1_000_000_000L) refresh()
-                    controls(true, false)
-                    val detail = if (reported == null) "미확인" else "${reported / 1e9}초"
-                    notifyCapture("요청 ${exposure / 1e9}초 · 보고 $detail · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}\n" +
-                        (if (anyMismatch) "노출 확인 필요 · " else "") + "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name")
+                else {
+                    val uploadNote = when {
+                        !uploadRaw -> ""
+                        saved != total || anyMismatch -> "\n미완료 촬영 · 업로드 생략"
+                        else -> runCatching {
+                            DngUploadWorker.enqueue(applicationContext, savedIds.toLongArray())
+                            "\nRAW 업로드 요청 · 설정에서 상태 확인"
+                        }.getOrDefault("\n업로드 등록 실패 · 원본 저장됨")
+                    }
+                    ui {
+                        if (exposure >= 1_000_000_000L) refresh()
+                        controls(true, false)
+                        val detail = if (reported == null) "미확인" else "${reported / 1e9}초"
+                        notifyCapture("요청 ${exposure / 1e9}초 · 보고 $detail · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}\n" +
+                            (if (anyMismatch) "노출 확인 필요 · " else "") + "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name$uploadNote")
+                    }
                 }
             } catch (e: Exception) {
                 inFlight = false
