@@ -69,29 +69,6 @@ class RawCameraActivity : Activity() {
         panel.setBackgroundColor(0xff0c1626.toInt())
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
-        button("카메라 사양 진단") { CameraDiagnostics.show(this, manager, active?.device?.id) }
-        button("최근 연속 촬영 진단") {
-            val report = traces.joinToString("\n\n").ifEmpty { "아직 촬영 기록이 없습니다." }
-            android.app.AlertDialog.Builder(this).setTitle("최근 촬영 · 단위 ms")
-                .setMessage(report).setPositiveButton("닫기", null)
-                .setNeutralButton("복사") { _, _ ->
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SkyTiming", report))
-                }.show()
-        }
-        nrTest = CheckBox(this).apply {
-            text = "장노출 노이즈 감소 OFF 요청 (실험)"
-            isEnabled = false
-            panel.addView(this)
-        }
-        frameTest = CheckBox(this).apply {
-            text = "프레임 시간 직접 지정 (노출 + 1ms)"
-            panel.addView(this)
-        }
-        burstTest = CheckBox(this).apply {
-            text = "버스트 연사 (RAW 2~100장 · 1초 이상)"
-            panel.addView(this)
-        }
         preview = SurfaceView(this)
 
         status = TextView(this).apply { text = "카메라 연결 중" }
@@ -102,7 +79,7 @@ class RawCameraActivity : Activity() {
         options = CameraOptions(panel)
         options.onFormat = { closeRun(); connect() }
         options.onChange = { active?.refresh() }
-        label("설정 저장 후 관측 탭에서 가상 촬영에 사용하세요. 배율·색감·초점·해상도는 실기 전용입니다.")
+        label("관측 탭의 가상 촬영에는 노출, ISO, 장수, 타이머가 적용됩니다.")
         saveButton = button("설정 저장") {
             val config = readSettings()
             if (config != null) {
@@ -132,6 +109,54 @@ class RawCameraActivity : Activity() {
             stop.isEnabled = false
         }
         stop.visibility = View.GONE
+        val developer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val developerToggle = Button(this).apply {
+            text = "개발자 설정 ▸"
+            panel.addView(this)
+        }
+        developerToggle.setOnClickListener {
+            val expand = developer.visibility != View.VISIBLE
+            developer.visibility = if (expand) View.VISIBLE else View.GONE
+            developerToggle.text = if (expand) "개발자 설정 ▾" else "개발자 설정 ▸"
+        }
+        panel.addView(developer)
+        fun devButton(title: String, action: () -> Unit) = Button(this).apply {
+            text = title
+            setOnClickListener { action() }
+            developer.addView(this)
+        }
+        devButton("카메라 사양 진단") { CameraDiagnostics.show(this, manager, active?.device?.id) }
+        devButton("최근 연속 촬영 진단") {
+            val report = traces.joinToString("\n\n").ifEmpty { "아직 촬영 기록이 없습니다." }
+            android.app.AlertDialog.Builder(this).setTitle("최근 촬영 · 단위 ms")
+                .setMessage(report).setPositiveButton("닫기", null)
+                .setNeutralButton("복사") { _, _ ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SkyTiming", report))
+                }.show()
+        }
+        nrTest = CheckBox(this).apply {
+            text = "장노출 노이즈 감소 끄기 (NR OFF)"
+            isEnabled = false
+            developer.addView(this)
+        }
+        frameTest = CheckBox(this).apply {
+            text = "프레임 시간 직접 지정 (노출 + 1ms)"
+            developer.addView(this)
+        }
+        burstTest = CheckBox(this).apply {
+            text = "버스트 연사 (RAW 2~100장 · 1초 이상)"
+            developer.addView(this)
+        }
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            devButton("SkyGoTo Lab 열기") {
+                if (stop.isEnabled) notifyCapture("촬영 완료 후 열어주세요.")
+                else startActivity(android.content.Intent().setClassName(this, "com.skygoto.ExposureLab"))
+            }
+        }
         finder = Viewfinder(this, preview, panel, options, listOf(iso, seconds, count), status, start, stop)
         controls(false, false)
         button("카메라 다시 연결") { closeRun(); asked = false; connect() }
@@ -228,11 +253,14 @@ class RawCameraActivity : Activity() {
                     !output.jpeg && output.size.width == 4080 && output.size.height == 3060
                 if (first || (extended && !wasExtended)) {
                     burstTest.isChecked = extended
+                    nrTest.isChecked = extended
+                    frameTest.isChecked = false
                 }
+                if (!extended && wasExtended) nrTest.isChecked = false
                 wasExtended = extended
                 val maxTime = if (extended) maxOf(advertised, 210_000_000_000L) else advertised
                 info.text = "후면 #$id · $output · ISO $sensitivity\n노출 ${times.lower / 1e9} ~ ${maxTime / 1e9}초" +
-                    if (extended) " · RAW 장노출 실험" else ""
+                    if (extended) " · RAW 장노출" else ""
                 if (first) iso.setText(sensitivity.clamp(prior?.iso ?: 800).toString())
                 val previous = if (first) prior?.seconds ?: 0.15
                     else seconds.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.15
