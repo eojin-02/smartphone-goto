@@ -12,6 +12,7 @@ python preview.py                                   # 합성 예시 → out/<ver
 python train.py data                                # 합성 데이터 캐시
 python train.py fit --model unet --steps 2400       # 학습. --live 6 이면 캐시 대신 매 스텝 새로 합성
 python train.py test runs/ai3-v2/unet.pt            # 합성 시험셋
+python convert.py <세션 폴더> <출력 폴더>              # 촬영한 DNG → test-real 형식
 python train.py test-real <폴더> --ckpt runs/ai3-v2/unet.pt
 python export.py onnx runs/ai3-v2/unet.pt           # 학습용 venv
 python export.py tflite runs/ai3-v2/unet.onnx       # 변환용 venv
@@ -19,7 +20,7 @@ python export.py tflite runs/ai3-v2/unet.onnx       # 변환용 venv
 
 venv는 두 개를 쓴다.
 
-- `ml/.venv` (학습): torch, torchvision, segmentation_models_pytorch, huggingface_hub, safetensors, pillow, onnx
+- `ml/.venv` (학습): torch, torchvision, segmentation_models_pytorch, huggingface_hub, safetensors, pillow, onnx, rawpy
 - `ml/.venv-export` (변환): onnx, onnxsim, onnx2tf, ai_edge_litert
 
 ## 점수 읽는 법
@@ -34,6 +35,12 @@ venv는 두 개를 쓴다.
 | `<이름>.npy` | (4, H, W) float, [R, G1, G2, B], `(DN - black) / (white - black)`. G1은 R과 같은 행의 G |
 | `<이름>.png` | (H, W) 8비트 클래스 번호 0~4. 255는 채점에서 제외 |
 | `<이름>.median.npy` | 선택. 현재 프레임에 정렬한 최근 5장의 픽셀별 중앙값 (H, W), 기록 없는 곳은 nan. 없으면 5번째 채널은 0 |
+
+`.npy`와 `.median.npy`는 `convert.py`가 DNG에서 만든다. 정답 `.png`는 `preview/`의 그림을 보고 사람이 만든다.
+
+- 세션 폴더 하나에는 같은 설정으로 이어 찍은 DNG만 넣는다. 파일 이름 순서를 촬영 순서로 본다.
+- 앱의 RAW로 찍은 Bayer DNG만 된다. 삼성 Expert RAW는 이미 색을 합성한 3채널(LinearRaw)이라 거부한다.
+- 채널 분리, 별 검출, 정렬은 앱의 `Bayer.kt`, `StarDetector.kt`, `MedianHistory`와 같은 식이다. 앱을 고치면 같이 고친다.
 
 ## 클래스
 
