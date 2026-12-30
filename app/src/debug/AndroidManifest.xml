@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <application>
+  <activity android:name="com.skygoto.MountLab" android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar" />
   <activity android:name="com.skygoto.ExposureLab" android:exported="false" android:label="SkyGoTo Lab" android:theme="@android:style/Theme.Material.NoActionBar" android:screenOrientation="portrait">
   </activity>
  </application>

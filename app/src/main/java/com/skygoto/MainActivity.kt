@@ -73,6 +73,11 @@ private fun Root() {
                 NavigationBarItem(false, {
                     ctx.startActivity(android.content.Intent(ctx, RawCameraActivity::class.java))
                 }, { Text("◉") }, label = { Text("카메라") })
+                if (BuildConfig.DEBUG) {
+                    NavigationBarItem(false, {
+                        ctx.startActivity(android.content.Intent().setClassName(ctx, "com.skygoto.MountLab"))
+                    }, { Text("BLE") }, label = { Text("마운트") })
+                }
                 NavigationBarItem(history, { history = true }, { Text("▤") }, label = { Text("촬영 기록") })
             }
         }) { padding ->
