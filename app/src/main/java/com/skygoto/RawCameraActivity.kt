@@ -38,6 +38,8 @@ class RawCameraActivity : Activity() {
     private var active: CameraRun? = null
     private var resumed = false
     private var asked = false
+    private lateinit var nrTest: CheckBox
+    private val traces = mutableListOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +67,20 @@ class RawCameraActivity : Activity() {
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
         button("카메라 사양 진단") { CameraDiagnostics.show(this, manager, active?.device?.id) }
+        button("최근 연속 촬영 진단") {
+            val report = traces.joinToString("\n\n").ifEmpty { "아직 촬영 기록이 없습니다." }
+            android.app.AlertDialog.Builder(this).setTitle("최근 촬영 · 단위 ms")
+                .setMessage(report).setPositiveButton("닫기", null)
+                .setNeutralButton("복사") { _, _ ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SkyTiming", report))
+                }.show()
+        }
+        nrTest = CheckBox(this).apply {
+            text = "장노출 노이즈 감소 OFF 요청 (실험)"
+            isEnabled = false
+            panel.addView(this)
+        }
         preview = SurfaceView(this)
 
         status = TextView(this).apply { text = "카메라 연결 중" }
@@ -131,6 +147,7 @@ class RawCameraActivity : Activity() {
 
     private fun controls(ready: Boolean, busy: Boolean) {
         finder.state(ready, busy)
+        nrTest.isEnabled = ready && !busy && active?.canDisableNr == true
         start.text = if (busy) "촬영 중" else "촬영 시작"
         saveButton.isEnabled = !busy && (ready || demoMode)
         resetButton.isEnabled = !busy
@@ -248,12 +265,26 @@ class RawCameraActivity : Activity() {
                 } catch (e: Exception) { fail("미리보기 설정 실패: ${e.message}") }
             }
         }
+        val canDisableNr = c[CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES]
+            ?.contains(CaptureRequest.NOISE_REDUCTION_MODE_OFF) == true &&
+            CaptureRequest.NOISE_REDUCTION_MODE in c.availableCaptureRequestKeys
+        var disableNr = false
+        var sent = 0L
+        var startedMs: Long? = null
+        var imageMs: Long? = null
+        var resultMs: Long? = null
+        var previousEndNs: Long? = null
+        fun elapsed() = SystemClock.elapsedRealtime() - sent
+        fun trace(line: String) {
+            android.util.Log.i("SkyTiming", line)
+            ui { traces.add(line) }
+        }
         var deadline = 0L
         val tick = object : Runnable {
             override fun run() {
                 if (closed) return
                 val left = (deadline - android.os.SystemClock.elapsedRealtime() + 999) / 1000
-                val label = if (left > 0) "예상 잔여 ${left}초" else "카메라 응답 대기"
+                val label = if (left > 0) "예상 잔여 ${left}초" else "카메라 응답 대기 +${(elapsed() - exposure / 1_000_000).coerceAtLeast(0) / 1000}초"
                 val line = "${saved + 1}/$total · $label" + if (stopping.get()) " · 저장 후 중지" else ""
                 ui { status.text = line }
                 handler.postDelayed(this, 1000)
@@ -262,7 +293,15 @@ class RawCameraActivity : Activity() {
         val timeout = Runnable { fail("촬영 시간 초과 · 이미지 ${image != null}, 센서 정보 ${metadata != null}") }
 
         fun ui(action: () -> Unit) = runOnUiThread { if (active === this && !closed) action() }
-        fun fail(message: String) = ui { notifyCapture(message); closeRun() }
+        fun fail(message: String) = ui {
+            if (sent > 0 && saved < total) {
+                val line = "${saved + 1}/$total · $message · 시작 $startedMs · 결과 $resultMs · 이미지 $imageMs"
+                traces.add(line)
+                android.util.Log.w("SkyTiming", line)
+            }
+            notifyCapture(message)
+            closeRun()
+        }
         fun close() {
             closed = true
             handler.post {
@@ -288,6 +327,7 @@ class RawCameraActivity : Activity() {
                         if (!closed) try {
                             val next = source.acquireNextImage() ?: return@setOnImageAvailableListener
                             image?.close()
+                            imageMs = elapsed()
                             image = next
                             saveIfReady()
                         } catch (e: Exception) { fail("사진 수신 실패: ${e.message}") }
@@ -321,6 +361,8 @@ class RawCameraActivity : Activity() {
             status.text = "촬영 요청 준비 중…"
             controls(true, true)
             stopping.set(false)
+            traces.clear()
+            val off = canDisableNr && nrTest.isChecked && ns >= 1_000_000_000L
             val selected = options.values()
             val delay = options.delay()
             handler.post {
@@ -328,6 +370,9 @@ class RawCameraActivity : Activity() {
                 exposure = ns
                 total = n
                 saved = 0
+                disableNr = off
+                previousEndNs = null
+                trace("$output · ${ns / 1_000_000}ms × $n · ISO $g · NR ${if (off) "OFF 요청" else "기본"}")
                 settings = selected
                 countdown(delay)
             }
@@ -359,13 +404,24 @@ class RawCameraActivity : Activity() {
                 request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
                 request.set(CaptureRequest.SENSOR_SENSITIVITY, gain)
                 if (exposure >= 1_000_000_000L) {
-                    session?.stopRepeating()
-                    deadline = android.os.SystemClock.elapsedRealtime() + exposure / 1_000_000
+                    if (saved == 0) session?.stopRepeating()
+                    if (disableNr) request.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+                }
+                startedMs = null
+                imageMs = null
+                resultMs = null
+                sent = SystemClock.elapsedRealtime()
+                if (exposure >= 1_000_000_000L) {
+                    deadline = sent + exposure / 1_000_000
                     handler.post(tick)
                 }
                 handler.postDelayed(timeout, exposure / 1_000_000 + 35000)
                 checkNotNull(session).capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureStarted(s: CameraCaptureSession, r: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                        startedMs = elapsed()
+                    }
                     override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                        resultMs = elapsed()
                         handler.removeCallbacks(tick)
                         ui { status.text = "센서 응답 수신 · 사진 처리 중" }
                         metadata = result
@@ -381,6 +437,7 @@ class RawCameraActivity : Activity() {
             if (closed) return
             val pic = image ?: return
             val result = metadata ?: return
+            val saveStart = elapsed()
             handler.removeCallbacks(timeout)
             image = null
             metadata = null
@@ -421,6 +478,15 @@ class RawCameraActivity : Activity() {
                 }
                 saved++
                 val reported = result[CaptureResult.SENSOR_EXPOSURE_TIME]
+                val done = elapsed()
+                val stamp = result[CaptureResult.SENSOR_TIMESTAMP]
+                // Compare sensor timestamps only with each other, never with callback arrival times.
+                val lastEnd = previousEndNs
+                val gap = if (stamp != null && lastEnd != null) (stamp - lastEnd) / 1_000_000 else null
+                previousEndNs = if (stamp != null && reported != null) stamp + reported else null
+                trace("$saved/$total · 노출 ${reported?.div(1_000_000) ?: "-"} · NR ${result[CaptureResult.NOISE_REDUCTION_MODE] ?: "-"}" +
+                    "\n요청 후 시작 콜백 ${startedMs ?: "-"} · 결과 $resultMs · 이미지 $imageMs" +
+                    "\n저장 ${done - saveStart} · 전체 $done · 이전 노출 종료 후 간격 ${gap ?: "-"}")
                 val mismatch = exposure >= 1_000_000_000L &&
                     (reported == null || kotlin.math.abs(reported - exposure) > exposure / 100)
                 if (!mismatch && saved < total && !stopping.get()) capture()
