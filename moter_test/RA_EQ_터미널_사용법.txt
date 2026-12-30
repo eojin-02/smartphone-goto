@@ -1,0 +1,35 @@
+RA EQ 추적 및 시리얼 속도 입력
+
+코드: main/ra_rotation_test.c (현재 CMake 빌드 대상)
+기구: 25:1 / 17HM19-2004S 0.9도 / TMC2209 입력 1/32
+기본 속도: 항성 추적 1배속, 86164.09054초에 원판 1회전
+STEP 약 3.713844Hz, 펄스 주기 약 269263us.
+DEC는 별도 구동하지 않음. 극축 정렬과 실제 추적 방향은 확인 필요.
+
+ESP32 USB 연결 후 ESP-IDF Monitor 또는 시리얼 터미널 (115200baud).
+명령 입력 후 Enter. 일반 VS Code PowerShell은 보드 시리얼 입력이 아님.
+1 또는 eq : 항성 추적 1배속
+10 : 항성 추적 10배속
+100 : 항성 추적 100배속
+rpm 0.1 : 원판 0.1RPM
+rpm 1 : 원판 1RPM (모터 25RPM)
+0 또는 stop : 펄스 정지, 유지 토크 유지
+status : 설정 속도 출력
+help : 명령 안내
+숫자만 입력하면 RPM이 아니라 항성 추적 배속.
+속도는 즉시 변경, 최대 원판 1RPM. 재부팅하면 1배속 복귀.
+역회전 및 영구 저장은 지원하지 않음.
+
+ESP-IDF 터미널, moter_test 폴더 기준:
+idf.py -B ../../temp/moter_test/build build
+idf.py -B ../../temp/moter_test/build -p COM5 flash monitor
+이미 업로드한 경우 flash 없이 monitor만 실행.
+
+배선은 기존과 동일:
+STEP GPIO18 / DIR GPIO21 / EN GPIO4 (10k옴 3.3V 풀업)
+MS1 3.3V / MS2 GND / CLK GND
+VIO 3.3V / VS 외부 12V / 모든 GND 공통
+A1 검정 / A2 초록 / B1 빨강 / B2 파랑 (기존 측정 코일쌍 기준)
+드라이버 RX/TX는 연결하지 않음. 명령은 ESP32 USB 시리얼로 입력.
+VS-GND 사이 100uF 25V 이상 콘덴서. 전원 끄고 배선 변경.
+이 문서가 이전 RA_5RPM_배선.txt의 속도 안내를 대체함.
