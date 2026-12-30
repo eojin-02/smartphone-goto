@@ -88,9 +88,21 @@ class RawCameraActivity : Activity() {
             val config = readSettings()
             if (config != null) android.app.AlertDialog.Builder(this).setTitle("실제 촬영 확인")
                 .setMessage(config.summary(false) + "\n" + options.describe())
-                .setPositiveButton("시작") { _, _ -> active?.begin() }
+                .setPositiveButton("시작") { _, _ -> active?.begin() ?: notifyCapture("카메라 연결이 끊겼습니다. 다시 연결하세요.") }
                 .setNegativeButton("취소", null).show()
         }
+        val feedback = label("촬영 결과가 여기에 표시됩니다.").apply {
+            setTextColor(0xff91caff.toInt())
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        status.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                feedback.text = s
+                android.util.Log.i("SkyCapture", s.toString())
+            }
+        })
         stop = button("타이머 취소 / 현재 사진 저장 후 중지") {
             active?.stopping?.set(true)
             stop.isEnabled = false
@@ -116,6 +128,11 @@ class RawCameraActivity : Activity() {
             return null
         }
         return config
+    }
+
+    private fun notifyCapture(message: String) {
+        status.text = message
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun controls(ready: Boolean, busy: Boolean) {
@@ -222,10 +239,10 @@ class RawCameraActivity : Activity() {
                 } catch (e: Exception) { fail("미리보기 설정 실패: ${e.message}") }
             }
         }
-        val timeout = Runnable { fail("촬영 응답 시간 초과") }
+        val timeout = Runnable { fail("촬영 시간 초과 · 이미지 ${image != null}, 센서 정보 ${metadata != null}") }
 
         fun ui(action: () -> Unit) = runOnUiThread { if (active === this && !closed) action() }
-        fun fail(message: String) = ui { status.text = message; closeRun() }
+        fun fail(message: String) = ui { notifyCapture(message); closeRun() }
         fun close() {
             closed = true
             handler.post {
@@ -280,6 +297,7 @@ class RawCameraActivity : Activity() {
             }
             val config = readSettings() ?: return
             config.save(this@RawCameraActivity)
+            status.text = "촬영 요청 준비 중…"
             controls(true, true)
             stopping.set(false)
             val selected = options.values()
@@ -322,6 +340,7 @@ class RawCameraActivity : Activity() {
                 handler.postDelayed(timeout, exposure / 1_000_000 + 20000)
                 checkNotNull(session).capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                        ui { status.text = "센서 응답 수신 · 사진 처리 중" }
                         metadata = result
                         saveIfReady()
                     }
@@ -338,6 +357,7 @@ class RawCameraActivity : Activity() {
             handler.removeCallbacks(timeout)
             image = null
             metadata = null
+            ui { status.text = "사진 저장 중 · ${saved + 1}/$total" }
             val name = "Sky_${System.currentTimeMillis()}_${saved + 1}." + if (output.jpeg) "jpg" else "dng"
             try {
                 pic.use {
@@ -375,7 +395,7 @@ class RawCameraActivity : Activity() {
                 if (saved < total && !stopping.get()) capture()
                 else ui {
                     controls(true, false)
-                    status.text = "$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초"
+                    notifyCapture("$saved/$total 저장 완료 · Pictures/SkyGoTo/$name\n실제 ISO ${result[CaptureResult.SENSOR_SENSITIVITY]} · ${result[CaptureResult.SENSOR_EXPOSURE_TIME]?.div(1e9)}초")
                 }
             } catch (e: Exception) { fail("사진 저장 실패: ${e.message}") }
         }
