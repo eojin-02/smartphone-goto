@@ -1,6 +1,8 @@
 package com.skygoto
 
 import com.skygoto.core.data.DngUploadWorker
+import com.skygoto.core.data.UploadServer
+import com.skygoto.core.data.DngApi
 import com.skygoto.core.vision.RawStarProbe
 import android.Manifest
 import android.app.Activity
@@ -47,6 +49,71 @@ class RawCameraActivity : Activity() {
     private lateinit var starTest: CheckBox
     private lateinit var nrTest: CheckBox
     private val traces = mutableListOf<String>()
+
+    private fun configureServer(summary: TextView) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,20,40,20) }
+        val current = UploadServer.current(this)
+        val url = EditText(this).apply {
+            hint = "HTTPS 서버 주소"
+            setSingleLine()
+            setText(if (current == UploadServer.LOCAL) UploadServer.REMOTE else current)
+            box.addView(this)
+        }
+        val secret = EditText(this).apply {
+            hint = "접속 키 · 비우면 같은 주소의 저장 키 사용"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            box.addView(this)
+        }
+        val note = TextView(this).apply {
+            text = "현재 · $current\n키만 입력하세요. 저장하면 이후 촬영에 적용됩니다. 기존 전송은 원래 주소를 유지합니다."
+            box.addView(this)
+        }
+        val dialog = android.app.AlertDialog.Builder(this).setTitle("DNG 서버 설정")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("저장 및 확인", null).setNeutralButton("USB 로컬", null)
+            .setNegativeButton("닫기", null).show()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val save = dialog.getButton(-1)
+        val local = dialog.getButton(-3)
+        fun applyServer(usb: Boolean) {
+            val base = if (usb) UploadServer.LOCAL else try { UploadServer.address(url.text.toString()) }
+                catch (e: IllegalArgumentException) { url.error = e.message; return }
+            val token = if (usb) "" else secret.text.toString().trim()
+            save.isEnabled = false
+            local.isEnabled = false
+            note.text = "서버 설정 저장 중"
+            Thread {
+                val result = try {
+                    UploadServer.save(applicationContext, base, token)
+                    if (usb) "USB 로컬 저장 완료" else {
+                        runOnUiThread { note.text = "저장 완료 · 테스트 결과 조회 중" }
+                        val state = UploadServer.client(applicationContext, base).checkServer()
+                        if (state == "done") "HTTPS 연결 성공 · done" else "서버 응답 · $state"
+                    }
+                } catch (e: DngApi.HttpError) {
+                    when (e.code) {
+                        401, 403 -> "인증 실패 · 접속 키 확인"
+                        404 -> "테스트 세션을 찾을 수 없습니다."
+                        else -> "HTTP ${e.code}"
+                    }
+                } catch (e: javax.net.ssl.SSLException) { "TLS 실패 · 인증서와 서버 주소 확인" }
+                catch (e: java.io.IOException) { "연결 실패 · 네트워크와 주소 확인" }
+                catch (e: IllegalArgumentException) { "주소와 접속 키 형식 확인" }
+                catch (e: Exception) { "접속 키를 다시 입력하거나 서버 설정을 확인하세요." }
+                runOnUiThread {
+                    summary.text = "전송 대상 · ${UploadServer.current(this)}"
+                    secret.text.clear()
+                    note.text = result
+                    save.isEnabled = true
+                    local.isEnabled = true
+                }
+            }.start()
+        }
+        save.setOnClickListener { applyServer(false) }
+        local.setOnClickListener { applyServer(true) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,8 +162,10 @@ class RawCameraActivity : Activity() {
         options.onFormat = { closeRun(); connect() }
         options.onChange = { active?.refresh() }
         val uploads = DngUploadWorker.prefs(this)
+        val server = label("전송 대상 · ${UploadServer.current(this)}")
+        button("RAW 서버 설정 · 접속 확인") { configureServer(server) }
         autoUpload = CheckBox(this).apply {
-            text = "촬영 완료 후 RAW 원본 자동 업로드 (USB · 로컬 서버)"
+            text = "촬영 완료 후 DNG 자동 업로드 (데이터 사용 주의)"
             isChecked = uploads.getBoolean("enabled", false)
             setOnCheckedChangeListener { _, enabled -> uploads.edit().putBoolean("enabled", enabled).apply() }
             panel.addView(this)
@@ -107,7 +176,7 @@ class RawCameraActivity : Activity() {
             else {
                 val state = uploads.getString(id, "전송 대기") ?: ""
                 val dialog = android.app.AlertDialog.Builder(this).setTitle("최근 RAW 업로드")
-                    .setMessage("$state\n$id\n전송이 끝날 때까지 원본을 유지하세요.")
+                    .setMessage("$state\n$id\n${uploads.getString("server:$id", UploadServer.LOCAL)}\n전송이 끝날 때까지 원본을 유지하세요.")
                     .setPositiveButton("닫기", null)
                 if (!state.startsWith("업로드 완료")) dialog.setNeutralButton("다시 요청") { _, _ ->
                     val ids = uploads.getString("photos", "")!!.split(",").mapNotNull { it.toLongOrNull() }
@@ -376,6 +445,7 @@ class RawCameraActivity : Activity() {
         var burst = false
         var inFlight = false
         var uploadRaw = false
+        private var uploadBase = UploadServer.LOCAL
         val savedIds = mutableListOf<Long>()
         var starProbe: RawStarProbe? = null
         var anyMismatch = false
@@ -471,6 +541,7 @@ class RawCameraActivity : Activity() {
             }
             val inspectStars = !output.jpeg && starTest.isChecked
             val upload = !output.jpeg && autoUpload.isChecked
+            val destination = UploadServer.current(applicationContext)
             val useBurst = burstTest.isChecked && !output.jpeg && n >= 2 && ns >= 1_000_000_000L
             val forceFrame = frameTest.isChecked && canSetFrame && !output.jpeg
             if (forceFrame && ns < 1_000_000_000L) {
@@ -494,6 +565,7 @@ class RawCameraActivity : Activity() {
                 starProbe = if (inspectStars) RawStarProbe() else null
                 savedIds.clear()
                 uploadRaw = upload
+                uploadBase = destination
                 burst = useBurst
                 frameNs = if (forceFrame) ns + 1_000_000L else null
                 anyMismatch = false
@@ -698,7 +770,7 @@ class RawCameraActivity : Activity() {
                         !uploadRaw -> ""
                         saved != total || anyMismatch -> "\n미완료 촬영 · 업로드 생략"
                         else -> runCatching {
-                            DngUploadWorker.enqueue(applicationContext, savedIds.toLongArray())
+                            DngUploadWorker.enqueue(applicationContext, savedIds.toLongArray(), destination = uploadBase)
                             "\nRAW 업로드 요청 · 설정에서 상태 확인"
                         }.getOrDefault("\n업로드 등록 실패 · 원본 저장됨")
                     }
