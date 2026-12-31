@@ -9,7 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-/** Camera sessions have no simulated coordinates, weight maps or stack jobs. */
+/** Camera sessions have no simulated coordinates or weight maps. */
 internal class DngApi(base: String) {
     class HttpError(val code: Int) : IOException("HTTP $code")
     private val sessions = base.trimEnd('/') + "/sessions"
@@ -77,5 +77,11 @@ internal class DngApi(base: String) {
             }
             progress(n)
         }
+    }
+
+    /** 이미 요청했거나 끝난 세션은 건너뛴다: 재시도해도 합성은 한 번만 돈다. */
+    fun requestStack(id: String) {
+        val state = JsonParser.parseString(send("/$id/result", "GET")).asJsonObject["state"].asString
+        if (state == "none" || state == "failed") send("/$id/stack", "POST") {}
     }
 }

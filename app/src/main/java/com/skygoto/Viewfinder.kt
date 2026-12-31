@@ -201,7 +201,7 @@ internal class Viewfinder(
         gain.text = "ISO\n" + fields[0].text
         exposure.text = "노출\n" + fields[1].text + "s"
         white.text = "WB\n" + v[2]
-        focus.text = "초점\n" + if (v[4]=="수동") v[5].substringBefore(" · ") else v[4]
+        focus.text = "초점\n" + if (v[4]=="수동") v[5].substringBefore(" · ") else v[4].substringBefore(" (")
         zoom.text = v[1].ifEmpty { "배율" }
         (top.getChildAt(4) as TextView).setTextColor(if (grid) gold else Color.WHITE)
     }

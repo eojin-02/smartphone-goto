@@ -100,7 +100,7 @@ class RawCameraActivity : Activity() {
         options.onChange = { active?.refresh() }
         val uploads = DngUploadWorker.prefs(this)
         autoUpload = CheckBox(this).apply {
-            text = "촬영 완료 후 RAW 원본 자동 업로드 (USB · 로컬 서버)"
+            text = "촬영 완료 후 RAW 원본 자동 업로드 · 합성 요청 (USB · 로컬 서버)"
             isChecked = uploads.getBoolean("enabled", false)
             setOnCheckedChangeListener { _, enabled -> uploads.edit().putBoolean("enabled", enabled).apply() }
             panel.addView(this)
@@ -666,6 +666,8 @@ class RawCameraActivity : Activity() {
                 previousEndNs = if (stamp != null && reported != null) stamp + reported else null
                 trace("$saved/$total · 노출 ${reported?.div(1_000_000) ?: "-"} · NR ${result[CaptureResult.NOISE_REDUCTION_MODE] ?: "-"}" +
                     "\n프레임 보고 ${result[CaptureResult.SENSOR_FRAME_DURATION]?.div(1e6) ?: "-"} · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}" +
+                    "\n초점 모드 ${result[CaptureResult.CONTROL_AF_MODE] ?: "-"} · 거리 ${result[CaptureResult.LENS_FOCUS_DISTANCE] ?: "-"}" +
+                    " · 렌즈 ${when (result[CaptureResult.LENS_STATE]) { 0 -> "정지"; 1 -> "이동 중"; else -> "-" }}" +
                     "\n요청 후 시작 콜백 ${startedMs ?: "-"} · 결과 $resultMs · 이미지 $imageMs" +
                     "\n저장 ${done - saveStart} · ${if (burst) "누적" else "전체"} $done · 이전 노출 종료 후 간격 ${gap ?: "-"}")
                 val mismatch = exposure >= 1_000_000_000L &&

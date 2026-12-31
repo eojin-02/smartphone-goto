@@ -19,14 +19,16 @@ class DngUploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, para
         var done = 0
         return try {
             status("서버 연결 중 · ${ids.size}장")
-            DngApi(BuildConfig.API_BASE).upload(id, Build.MODEL, ids.size, { n ->
+            val api = DngApi(BuildConfig.API_BASE)
+            api.upload(id, Build.MODEL, ids.size, { n ->
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ids[n - 1])
                 applicationContext.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
             }, { isStopped }) {
                 done = it
                 status("전송 확인 $done/${ids.size}장")
             }
-            status("업로드 완료 · $done/${ids.size}장")
+            if (ids.size > 1) api.requestStack(id)   // 1장은 합성할 것이 없다
+            status("업로드 완료 · $done/${ids.size}장" + if (ids.size > 1) " · 합성 요청됨" else "")
             Result.success()
         } catch (e: Exception) {
             val retryable = when (e) {

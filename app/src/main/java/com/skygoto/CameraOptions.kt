@@ -17,6 +17,9 @@ internal data class Output(val format: Int, val size: Size) {
     override fun toString() = (if (jpeg) "JPEG" else "RAW") + " · %.1fM · %s".format(mp, size)
 }
 
+/** 예전에 저장된 "자동"과 일부러 다르게 쓴다: 옛 설정을 쓰던 폰도 기본값인 무한대로 넘어간다. */
+private const val AUTO_FOCUS = "자동 (촬영 중 초점이 움직일 수 있음)"
+
 internal class CameraOptions(private val panel: LinearLayout) {
     private val ctx = panel.context
     private val rows = mutableListOf<Spinner>()
@@ -79,7 +82,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
         quality.fill(listOf("24M · 예시", "50M · 예시"))
         zoom.fill(listOf("1×", "2×", "3×"))
         wb.fill(listOf("자동", "맑은 날", "흐린 날", "백열등"))
-        focus.fill(listOf("자동", "수동")) { distance.isEnabled = it == 1 }
+        focus.fill(listOf(AUTO_FOCUS, "수동"), 1) { distance.isEnabled = it == 1 }
         distance.fill(listOf("무한대", "중간", "근거리"))
         rows.forEach { it.isEnabled = true }
         distance.isEnabled = focus.selectedItemPosition == 1
@@ -118,7 +121,9 @@ internal class CameraOptions(private val panel: LinearLayout) {
             }.ifEmpty { listOf(-1) }
             distances = if (limit > 0) (0..100).map { limit * it / 100f } else listOf(0f)
             distance.fill(distances.mapIndexed { i, d -> if (i == 0) "∞  무한대" else "$i%% · %.2f".format(d) }) { onChange() }
-            focus.fill(modes.map { when(it) { -1 -> "고정 초점"; 0 -> "수동"; else -> "자동" } }) {
+            // 어두운 하늘에서는 AF가 헤매 장마다 배율이 달라지고 합성에서 빠진다 → 기본은 수동 + 무한대
+            focus.fill(modes.map { when(it) { -1 -> "고정 초점"; 0 -> "수동"; else -> AUTO_FOCUS } },
+                modes.indexOf(R.CONTROL_AF_MODE_OFF).coerceAtLeast(0)) {
                 distance.isEnabled = focus.isEnabled && manual() || modes.size == 1 && manual()
                 onChange()
             }

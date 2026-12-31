@@ -25,7 +25,7 @@ python smoke.py                             # 전체 경로 점검 → PASS
 ```bash
 ./gradlew :app:installDebug
 adb reverse tcp:8080 tcp:8080              # 폰에서 로컬 서버 보기
-./gradlew :app:testDebugUnitTest           # 하드웨어 없이 캡처 루프 전체 검증 (19개)
+./gradlew :app:testDebugUnitTest           # 하드웨어 없이 캡처 루프 전체 검증 (22개)
 ```
 
 `local.properties` 의 `sdk.dir` 는 이 PC 기준으로 적혀 있다.
@@ -84,7 +84,7 @@ AI-3 추론은 다음 노출과 병렬로 돌고, 끝나면 로그에 `artifact`
 
 ## 검증
 
-- `./gradlew :app:testDebugUnitTest` — 19개. 3분 세션 완주(후반 늘어짐 2px 이하), 프레임 18개·가중치 18개,
+- `./gradlew :app:testDebugUnitTest` — 22개. 3분 세션 완주(후반 늘어짐 2px 이하), 프레임 18개·가중치 18개,
   로그 이벤트 수와 형식, 구름 프레임만 가중치 깎임, 사용자 중단, 같은 오류 3회 중단, 보정 상한·적분 리셋,
   고도 계산(천정 90°·항성시), AI-1 가중치 길이 검사, npy 레이아웃.
 - `python smoke.py` — 업로드 멱등, 해시 불일치 400, 작업 중복 등록 방지, SKIP LOCKED 이중 claim 방지,
