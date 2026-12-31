@@ -73,14 +73,6 @@ class RawCameraActivity : Activity() {
         panel.setBackgroundColor(0xff0c1626.toInt())
         button("← 천체 목록") { finish() }
         info = label("후면 카메라 확인 중")
-        if (Build.MODEL == "SM-F956N") {
-            button("50M RAW10 + JPEG · 단일 촬영") {
-                if (stop.isEnabled) notifyCapture("연속 촬영 완료 후 열어주세요.")
-                else if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
-                    notifyCapture("카메라 권한을 먼저 허용하세요.")
-                else startActivity(android.content.Intent(this, FoldRawActivity::class.java))
-            }
-        }
         preview = SurfaceView(this)
 
         status = TextView(this).apply { text = "카메라 연결 중" }
@@ -89,6 +81,17 @@ class RawCameraActivity : Activity() {
         count = field("촬영 장수 (1~100)", prior?.frames?.toString() ?: "1")
         prior?.let { iso.setText(it.iso.toString()); seconds.setText(it.seconds.toString()) }
         options = CameraOptions(panel)
+        if (Build.MODEL == "SM-F956N") {
+            options.onFold50 = {
+                if (stop.isEnabled) notifyCapture("연속 촬영 완료 후 열어주세요.")
+                else if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                    notifyCapture("카메라 권한을 먼저 허용하세요.")
+                else if (resumed) {
+                    finder.dismiss()
+                    startActivity(android.content.Intent(this, FoldRawActivity::class.java))
+                }
+            }
+        }
         options.onFormat = { closeRun(); connect() }
         options.onChange = { active?.refresh() }
         val uploads = DngUploadWorker.prefs(this)
