@@ -10,7 +10,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /** Camera sessions have no simulated coordinates, weight maps or stack jobs. */
-internal class DngApi(base: String) {
+internal class DngApi(base: String, private val configure: (HttpURLConnection) -> Unit = {}) {
     class HttpError(val code: Int) : IOException("HTTP $code")
     private val sessions = base.trimEnd('/') + "/sessions"
 
@@ -23,6 +23,7 @@ internal class DngApi(base: String) {
             conn.connectTimeout = 15000
             conn.readTimeout = 120000
             conn.requestMethod = method
+            configure(conn)
             if (write != null) {
                 conn.doOutput = true
                 conn.setFixedLengthStreamingMode(size)
@@ -33,6 +34,11 @@ internal class DngApi(base: String) {
             if (conn.responseCode !in 200..299) throw HttpError(conn.responseCode)
             return conn.inputStream.bufferedReader().use { it.readText() }
         } finally { conn.disconnect() }
+    }
+
+    fun checkServer(): String {
+        val result = send("/s_smoke_1798698441/result", "GET")
+        return JsonParser.parseString(result).asJsonObject["state"].asString
     }
 
     fun upload(id: String, device: String, count: Int, open: (Int) -> InputStream,
