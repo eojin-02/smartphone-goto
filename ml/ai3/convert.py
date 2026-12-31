@@ -124,11 +124,17 @@ def stretch(a: np.ndarray) -> np.ndarray:
     return (np.arcsinh(np.clip(a + 2, 0, 60)) / np.arcsinh(60) * 255).astype(np.uint8)
 
 
-def convert(src: Path, out: Path) -> int:
+def dng_files(src: Path) -> list[Path]:
+    """촬영 순서(파일 이름의 숫자 순서)대로."""
     files = sorted((p for p in src.iterdir() if p.suffix.lower() == ".dng"),
                    key=lambda p: [(not s.isdigit(), int(s) if s.isdigit() else 0, s) for s in re.split(r"(\d+)", p.name)])
     if not files:
         raise SystemExit(f"{src}: DNG가 없다")
+    return files
+
+
+def convert(src: Path, out: Path) -> int:
+    files = dng_files(src)
     (out / "preview").mkdir(parents=True, exist_ok=True)
     history, shape = MedianHistory(), None
     for f in files:

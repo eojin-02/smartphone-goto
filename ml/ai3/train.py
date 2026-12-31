@@ -3,6 +3,7 @@
   python train.py data                               # 합성 데이터 캐시
   python train.py fit --model unet --steps 3000      # 학습 → runs/<version>/<이름>.pt
   python train.py fit --model unet --live 6          # 캐시 대신 매 스텝 새 프레임을 만들어 학습 (워커 6개)
+  python train.py fit --model unet --real 0.3        # 배치의 30%를 실제 하늘로 (먼저 python real.py <맑은 하늘 폴더>)
   python train.py test runs/ai3-v2/unet.pt           # 합성 시험셋: 파이프라인 확인용이지 성능 지표가 아니다
   python train.py test-real <폴더> --ckpt runs/ai3-v2/unet.pt   # 실제 사진 + 사람 라벨: 보고용 성능
 
@@ -77,7 +78,19 @@ def _collate(items):
 
 
 def batches(a, rng):
-    """학습 배치 (float32 x, uint8 y)를 a.steps번."""
+    """학습 배치 (float32 x, uint8 y)를 a.steps번. --real 이면 그 비율만큼 실제 하늘 타일(real.py)로 바꾼다."""
+    if not a.real:
+        yield from synthetic(a, rng)
+        return
+    X, Y = load("real")
+    n = min(a.batch, max(1, round(a.batch * a.real)))
+    for x, y in synthetic(a, rng):
+        idx = np.sort(rng.choice(len(X), n, replace=len(X) < n))
+        x[:n], y[:n] = X[idx], Y[idx]
+        yield x, y
+
+
+def synthetic(a, rng):
     if a.live:
         from torch.utils.data import DataLoader
         assert a.batch % 4 == 0, "--live 는 프레임당 타일 4장이라 batch가 4의 배수여야 한다"
@@ -92,7 +105,7 @@ def batches(a, rng):
 
 # ---------- 모델 ----------
 
-def build(name: str, pretrained: bool = True):
+def build(name: str, pretrained: bool = True, fine: bool = True):
     import torch
     from torch import nn
 
@@ -130,11 +143,16 @@ def build(name: str, pretrained: bool = True):
         def __init__(self):
             super().__init__()
             self.net = net
+            if fine:  # 두 모델 다 첫 층에서 절반으로 줄여 1px 핫픽셀을 옆 칸에 찍는다 → 원래 해상도를 보는 경로
+                self.fine = nn.Sequential(nn.Conv2d(5, 32, 3, padding=1), nn.ReLU(), nn.Conv2d(32, len(CLASSES), 1))
+                nn.init.zeros_(self.fine[2].weight), nn.init.zeros_(self.fine[2].bias)
 
         def forward(self, x):
             x = x / 3  # asinh를 풀어 쓴 식: ONNX/TFLite 변환기가 asinh를 모른다
-            y = self.net(torch.sign(x) * torch.log(x.abs() + torch.sqrt(x * x + 1)))
-            return y["out"] if isinstance(y, dict) else y
+            x = torch.sign(x) * torch.log(x.abs() + torch.sqrt(x * x + 1))
+            y = self.net(x)
+            y = y["out"] if isinstance(y, dict) else y
+            return y + self.fine(x) if fine else y
 
     return Seg()
 
@@ -144,7 +162,7 @@ def load_ckpt(path, device="cpu"):
     c = torch.load(path, map_location="cpu", weights_only=True)
     if c.get("contract") != CONTRACT["version"]:  # 모양이 같아 그냥 읽히지만 클래스와 정규화 뜻이 다르다
         raise SystemExit(f"{path}: 입력 정의가 {c.get('contract', '옛 버전')}인 체크포인트 (지금은 {CONTRACT['version']})")
-    m = build(c["args"]["model"], pretrained=False)
+    m = build(c["args"]["model"], pretrained=False, fine="fine.0.weight" in c["state"])
     m.load_state_dict(c["state"])
     return m.to(device).eval(), c
 
@@ -303,6 +321,7 @@ def main() -> None:
     f.add_argument("--seed", type=int, default=0)
     f.add_argument("--scratch", action="store_true", help="사전학습 가중치 없이 (사전학습 효과 확인용)")
     f.add_argument("--live", type=int, default=0, metavar="워커수", help="캐시 대신 매 스텝 새로 합성")
+    f.add_argument("--real", type=float, default=0, metavar="비율", help="배치에서 실제 하늘 타일의 비율. 먼저 real.py를 돌린다")
     f.add_argument("--device")
     t = s.add_parser("test")
     t.add_argument("ckpt", nargs="+")
@@ -315,6 +334,8 @@ def main() -> None:
     if a.cmd == "data":
         make_data(a.workers)
     elif a.cmd == "fit":
+        if not 0 <= a.real <= 1:
+            p.error("--real 은 0~1")
         a.name = a.name or a.model
         fit(a)
     else:

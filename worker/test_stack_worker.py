@@ -10,7 +10,8 @@ from unittest.mock import patch
 import numpy as np
 
 import stack_worker
-from stack_worker import align, find_stars, hot_map, plan, remove_hot, stack, stack_frames
+from hotpixel import hot_map, remove_hot
+from stack_worker import align, find_stars, plan, stack, stack_frames
 
 
 def test_zero_weights_fall_back_to_mean():

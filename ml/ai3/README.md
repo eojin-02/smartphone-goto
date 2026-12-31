@@ -12,6 +12,8 @@ python preview.py                                   # 합성 예시 → out/<ver
 python train.py data                                # 합성 데이터 캐시
 python train.py fit --model unet --steps 2400       # 학습. --live 6 이면 캐시 대신 매 스텝 새로 합성
 python train.py test runs/ai3-v2/unet.pt            # 합성 시험셋
+python real.py <맑은 하늘 폴더> ...                   # 촬영한 DNG → 학습 타일. 아래 "실제 하늘로 학습하기"
+python train.py fit --model unet --real 0.3 --name unet-real
 python convert.py <세션 폴더> <출력 폴더>              # 촬영한 DNG → test-real 형식
 python train.py test-real <폴더> --ckpt runs/ai3-v2/unet.pt
 python export.py onnx runs/ai3-v2/unet.pt           # 학습용 venv
@@ -22,6 +24,22 @@ venv는 두 개를 쓴다.
 
 - `ml/.venv` (학습): torch, torchvision, segmentation_models_pytorch, huggingface_hub, safetensors, pillow, onnx, rawpy
 - `ml/.venv-export` (변환): onnx, onnxsim, onnx2tf, ai_edge_litert
+
+## 실제 하늘로 학습하기
+
+`real.py`는 **구름도 위성·비행기 궤적도 없는** 촬영만 받는다. 사람이 폴더를 고르는 것이 곧 정답이므로 눈으로 확인하고 넣는다.
+폴더 하나가 촬영 한 번이고 5장 이상이어야 한다. 별이 늘어지거나 초점이 바뀐 사진은 뺀다.
+
+한 장에서 세 가지를 만든다.
+
+| 종류 | 입력 | 정답 |
+|---|---|---|
+| 하늘 그대로 | 실제 지난 프레임으로 만든 차이 채널 | 전부 `ok`, 규칙으로 찾은 핫픽셀만 `hotpixel`. 노이즈의 8배보다 희미한 핫픽셀은 프레임에서 지운다 |
+| 첫 장 흉내 | 위와 같고 차이 채널만 0 | 같음 |
+| 결함 합성 | 핫픽셀을 지운 하늘에 구름·궤적·핫픽셀을 그림 | 그린 위치 |
+
+폴더를 여러 개 주면 한 번에 묶고, 다시 돌리면 이전 결과를 덮어쓴다. 쓴 폴더는 `data/<version>/real.json`에 남는다.
+**평가할 촬영은 여기 넣지 않는다.** 같은 날 이어 찍은 사진은 거의 같아서 점수가 부풀려진다.
 
 ## 점수 읽는 법
 
