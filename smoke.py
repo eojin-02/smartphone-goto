@@ -26,7 +26,7 @@ CLOUDY = 3
 def frame(n: int) -> np.ndarray:
     rng = np.random.default_rng(n)
     a = (100 + rng.normal(0, 4, (H, W))).astype(np.float32)
-    for y, x in [(20, 30), (40, 60), (10, 80)]:
+    for y, x in [(6, 12), (8, 50), (10, 80), (14, 33), (32, 60), (50, 20), (52, 44), (56, 70), (58, 88)]:
         a[y - 1:y + 2, x - 1:x + 2] += 3000          # 별
     if n == CLOUDY:
         a[H // 3:2 * H // 3, :] += 150               # 구름 띠

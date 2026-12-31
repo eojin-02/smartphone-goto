@@ -6,7 +6,7 @@
 ```
 app/      Android 앱 — 상태 머신, 캡처 루프, 보정, AI-3/AI-1 자리, 업로드 큐
 server/   Spring Boot 4.2 API + PostgreSQL (세션·프레임·작업 큐·결과·모델 버전)
-worker/   Python 합성 워커 — 가중 합성 + Siril 기준선(평균/sigma-clip) 지표
+worker/   Python 합성 워커 — 핫픽셀 제거 + 별 정렬 + 가중 합성 + Siril 기준선(평균/sigma-clip) 지표
 smoke.py  파이프라인 엔드투엔드 점검 한 방
 ```
 
@@ -73,12 +73,12 @@ AI-3 추론은 다음 노출과 병렬로 돌고, 끝나면 로그에 `artifact`
 | 자리 | 지금 | 바꿀 것 |
 |---|---|---|
 | `MountPort` | `SimMount` | `BtOnStepMount` — LX200 `:Sr/:Sd/:MS/:Mg…#` (3.5) |
-| `CameraPort` | `FakeCamera` (별·구름·궤적 합성) | `Camera2Raw` — 10초 RAW_SENSOR DNG. `packed = image.packRggb()`, `pixels = packed.mean()` 이라 px 단위가 센서의 1/2 해상도다: `arcsecPerPx`는 2배, 워커가 DNG 원본을 정렬할 때 로그의 dx·dy도 2배 해야 한다 |
+| `CameraPort` | `FakeCamera` (별·구름·궤적 합성) | `Camera2Raw` — 10초 RAW_SENSOR DNG. `packed = image.packRggb()`, `pixels = packed.mean()` 이라 px 단위가 센서의 1/2 해상도다: `arcsecPerPx`는 2배 |
 | `SolverPort` | `FakeSolver` | `AstapSolver` — 폰 ASTAP + 경량 카탈로그 |
 | `ArtifactSegmenter` | 타일 중앙값 + MAD (구름만 잡음) | LiteRT 모델 (`ml/ai3`). 입력은 `ModelInput.build()`, `EXPECTED` model_card 검사 통과해야 적용 |
 | `MountErrorModel` | 가중치 0 → 예측 0, PI+드리프트로만 동작 | 서버 학습 결과 `/models/ai1/latest` 로 내려받기 |
-| 합성 워커 프레임 | npy(시뮬레이터) / rawpy 있으면 DNG | 실측 DNG + 캘리브레이션 프레임 |
-| 정렬 | 로그의 centroid dx·dy로 정수 픽셀 이동 | 서브픽셀 정렬 |
+| 합성 워커 프레임 | npy(시뮬레이터) / Bayer DNG. 채널 분리 → 핫픽셀 제거 → 별 정렬(로그의 dx·dy는 solve마다 기준이 바뀌어 안 쓴다) → 가중 평균 | 실측 DNG + 캘리브레이션 프레임 |
+| 정렬 | 워커가 별을 직접 찾아 이동·회전·배율까지 서브픽셀로 맞춤. 안 맞는 프레임(`skipped_frames`)과 촬영 중 초점이 움직인 프레임(`lens_moved_frames`)은 빼고 지표에 기록 | 다크 프레임으로 핫픽셀 지도 |
 
 `CaptureService.onStartCommand` 의 세 줄이 전부 교체 지점이다.
 
