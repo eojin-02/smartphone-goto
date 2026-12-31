@@ -20,7 +20,9 @@ class DngUploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, para
         return try {
             status("서버 연결 중 · ${ids.size}장")
             DngApi(BuildConfig.API_BASE).upload(id, Build.MODEL, ids.size, { n ->
-                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ids[n - 1])
+                val collection = if (inputData.getBoolean("downloads", false))
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                val uri = ContentUris.withAppendedId(collection, ids[n - 1])
                 applicationContext.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
             }, { isStopped }) {
                 done = it
@@ -50,19 +52,20 @@ class DngUploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, para
     companion object {
         fun prefs(ctx: Context) = ctx.getSharedPreferences("raw_upload_v1", Context.MODE_PRIVATE)
 
-        fun enqueue(ctx: Context, photos: LongArray, id: String = "raw-${UUID.randomUUID()}") {
+        fun enqueue(ctx: Context, photos: LongArray, id: String = "raw-${UUID.randomUUID()}", downloads: Boolean = false) {
             require(photos.size in 1..100)
             val p = prefs(ctx)
             val last = p.getString("last", null)
+            val fromDownloads = if (last == id) p.getBoolean("downloads", false) else downloads
             val edit = p.edit()
             if (last != id) {
-                edit.putString("last", id).putString("photos", photos.joinToString(","))
+                edit.putBoolean("downloads", fromDownloads).putString("last", id).putString("photos", photos.joinToString(","))
                     .putString(id, "전송 대기 · ${photos.size}장")
             }
             edit.apply()
             // adb reverse works on loopback even when the phone has no Wi-Fi.
             val request = OneTimeWorkRequestBuilder<DngUploadWorker>()
-                .setInputData(workDataOf("id" to id, "photos" to photos)).build()
+                .setInputData(workDataOf("id" to id, "photos" to photos, "downloads" to fromDownloads)).build()
             WorkManager.getInstance(ctx).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)
         }
     }
