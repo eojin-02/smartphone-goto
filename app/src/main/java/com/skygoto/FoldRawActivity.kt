@@ -40,7 +40,7 @@ class FoldRawActivity : Activity() {
             box.addView(this)
         }
         label("폴드6 · 50M RAW10 + JPEG\n8160 × 6120 · 자동 WB · 단일 촬영")
-        label("노출 시간 (초) · 최대 10초 시험")
+        label("노출 시간 (초) · 10초 초과는 실험용")
         val numeric = android.text.InputType.TYPE_CLASS_NUMBER
         fun field(initial: String, type: Int) = EditText(this).apply {
             inputType = type
@@ -50,17 +50,21 @@ class FoldRawActivity : Activity() {
             box.addView(this)
         }
         val seconds = field("0.033333333", numeric or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL)
-        val presets = LinearLayout(this)
-        for ((name, value) in listOf("1/30초" to "0.033333333", "1초" to "1", "5초" to "5", "10초" to "10")) {
-            val choice = Button(this).apply {
-                text = name
-                setPadding(0, 0, 0, 0)
-                setOnClickListener { seconds.setText(value); seconds.error = null }
+        val choices = listOf("1/30초" to "0.033333333", "1초" to "1", "5초" to "5", "10초" to "10",
+            "30초" to "30", "60초" to "60", "120초" to "120", "210초" to "210")
+        for (row in choices.chunked(4)) {
+            val presets = LinearLayout(this)
+            for ((name, value) in row) {
+                val choice = Button(this).apply {
+                    text = name
+                    setPadding(0, 0, 0, 0)
+                    setOnClickListener { seconds.setText(value); seconds.error = null }
+                }
+                inputs.add(choice)
+                presets.addView(choice, LinearLayout.LayoutParams(0, -2, 1f))
             }
-            inputs.add(choice)
-            presets.addView(choice, LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(presets)
         }
-        box.addView(presets)
         val range = runCatching {
             getSystemService(CameraManager::class.java)!!.getCameraCharacteristics("0")[
                 CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE]
@@ -77,7 +81,7 @@ class FoldRawActivity : Activity() {
                 if (Build.MODEL != "SM-F956N") return@setOnClickListener
                 val ns = FoldExposure.parse(seconds.text.toString())
                 if (ns == null) {
-                    seconds.error = "0.0001~10초를 입력하세요 (소수점 이하 최대 9자리)."
+                    seconds.error = "0.0001~210초를 입력하세요 (소수점 이하 최대 9자리)."
                     seconds.requestFocus()
                     return@setOnClickListener
                 }
@@ -388,9 +392,9 @@ internal object Raw10Check {
 internal object FoldExposure {
     fun parse(text: String): Long? {
         val value = text.trim().replace(',', '.')
-        if (!Regex("""[0-9]{0,2}(?:[.][0-9]{1,9})?""").matches(value)) return null
+        if (!Regex("""[0-9]{0,3}(?:[.][0-9]{1,9})?""").matches(value)) return null
         return value.toBigDecimalOrNull()?.movePointRight(9)?.toLong()
-            ?.takeIf { it in 100_000L..10_000_000_000L }
+            ?.takeIf { it in 100_000L..210_000_000_000L }
     }
 
     fun matches(request: Long, actual: Long?) =
