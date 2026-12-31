@@ -114,7 +114,7 @@ internal class CameraOptions(private val panel: LinearLayout) {
             if (onFold50 != null) {
                 val raw = outputs.indexOfFirst { !it.jpeg }
                 foldMenuIndex = if (raw < 0) menu.size else raw + 1
-                menu.add(foldMenuIndex, "RAW · 50M · 8160×6120 (단일 촬영)")
+                menu.add(foldMenuIndex, "RAW · 50M · 8160×6120 (1~20장)")
             }
             val missing = listOf(24, 50).filter { n ->
                 (n != 50 || foldMenuIndex < 0) && outputs.none { it.near(n) }
