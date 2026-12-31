@@ -31,10 +31,17 @@ internal class CameraOptions(private val panel: LinearLayout) {
         return "${v[0]} · ${v[1]} · WB ${v[2]} · 초점 ${v[4]}" +
             if (v[4] == "수동") " ${v[5]}" else ""
     }
+    // This menu action opens a dedicated Samsung session. It is never an Output.
+    var onFold50: (() -> Unit)? = null
+    private var foldMenuIndex = -1
     var display: () -> Unit = {}
     fun items(i: Int) = (0 until rows[i].count).map { rows[i].getItemAtPosition(it).toString() }
     fun position(i: Int) = rows[i].selectedItemPosition.coerceAtLeast(0)
     fun select(i: Int, n: Int) {
+        if (i == 0 && n >= 0 && n == foldMenuIndex) {
+            onFold50?.invoke()
+            return
+        }
         if (n in 0 until rows[i].count) rows[i].setSelection(n)
     }
     fun ratioAt(i: Int) = ratios.getOrNull(i) ?: (i + 1).coerceAtLeast(1).toFloat()
@@ -55,12 +62,17 @@ internal class CameraOptions(private val panel: LinearLayout) {
     var ready = false
     var onFormat: () -> Unit = {}
     var onChange: () -> Unit = {}
+    private fun outputIndex(menu: Int) =
+        if (foldMenuIndex >= 0 && menu > foldMenuIndex) menu - 1 else menu
+
     private fun Spinner.fill(items: List<String>, initial: Int = 0, change: (Int) -> Unit = {}) {
         onItemSelectedListener = null
         adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, items)
         val prior = saved.getOrNull(rows.indexOf(this))
-        val selected = items.indexOfFirst { it == prior }.takeIf { it >= 0 } ?: initial
-        if (this === quality) index = selected
+        val selected = items.indexOfFirst { it == prior }.takeIf {
+            it >= 0 && (this !== quality || it != foldMenuIndex)
+        } ?: initial
+        if (this === quality) index = outputIndex(selected)
         setSelection(selected)
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -98,10 +110,30 @@ internal class CameraOptions(private val panel: LinearLayout) {
                 (map.getOutputSizes(fmt).orEmpty().toList() + map.getHighResolutionOutputSizes(fmt).orEmpty().toList())
                     .distinct().map { Output(fmt, it) }.sortedByDescending { it.mp }
             }
-            val missing = listOf(24, 50).filter { n -> outputs.none { it.near(n) } }
+            val menu = outputs.map { it.toString() }.toMutableList()
+            if (onFold50 != null) {
+                val raw = outputs.indexOfFirst { !it.jpeg }
+                foldMenuIndex = if (raw < 0) menu.size else raw + 1
+                menu.add(foldMenuIndex, "RAW · 50M · 8160×6120 (단일 촬영)")
+            }
+            val missing = listOf(24, 50).filter { n ->
+                (n != 50 || foldMenuIndex < 0) && outputs.none { it.near(n) }
+            }
             note.text = (if (missing.isEmpty()) "" else missing.joinToString(" · ") { "${it}M" } + " 일반 모드 목록에 없음\n") +
                 "RAW는 원본 센서 데이터를 저장해 배율과 색감이 미리보기와 다를 수 있습니다. 적용된 사진은 JPEG를 선택하세요."
-            quality.fill(outputs.map { it.toString() }) { if (index != it) { index = it; onFormat() } }
+            quality.fill(menu) { choice ->
+                if (choice == foldMenuIndex) {
+                    // The settings spinner should show the previous format on return.
+                    quality.setSelection(if (index >= foldMenuIndex) index + 1 else index)
+                    onFold50?.invoke()
+                } else {
+                    val next = outputIndex(choice)
+                    if (index != next) {
+                        index = next
+                        onFormat()
+                    }
+                }
+            }
             val max = c[C.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f
             ratios = (listOf(1f, 1.5f, 2f, 3f, 4f, 5f, 8f, 10f) + max).filter { it <= max }.distinct().sorted()
             zoom.fill(ratios.map { "$it ×" }) { onChange() }
@@ -143,4 +175,3 @@ internal class CameraOptions(private val panel: LinearLayout) {
         }
     }
 }
-
