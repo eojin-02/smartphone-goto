@@ -85,7 +85,7 @@ class FoldRawActivity : Activity() {
         label("촬영 장수 · 1~20장 · DNG 포함 시 장당 약 180MB")
         val count = field("1", numeric)
         val upload = CheckBox(this).apply {
-            text = "전체 촬영 완료 후 DNG만 서버 전송 (USB)"
+            text = "전체 촬영 완료 후 DNG만 서버 전송\n${com.skygoto.core.data.UploadServer.current(context)}"
             isChecked = DngUploadWorker.prefs(context).getBoolean("enabled", false)
             inputs.add(this)
             box.addView(this)
@@ -145,6 +145,7 @@ class FoldRawActivity : Activity() {
 
     private inner class Shot(val exposure: Long, val requestedIso: Int, val saveDng: Boolean, val total: Int, val upload: Boolean) {
         val files = mutableListOf<Long>()
+        val destination = com.skygoto.core.data.UploadServer.current(applicationContext)
         var saved = 0
         @Volatile var cancelled = false
         lateinit var nextShot: () -> Unit
@@ -430,7 +431,7 @@ class FoldRawActivity : Activity() {
             }
             val transfer = if (!upload) "" else runCatching {
                 check(files.size == total)
-                DngUploadWorker.enqueue(applicationContext, files.toLongArray(), downloads = true)
+                DngUploadWorker.enqueue(applicationContext, files.toLongArray(), downloads = true, destination = destination)
                 "\nDNG 전송 요청 · 일반 카메라 설정에서 최근 RAW 업로드 상태 확인"
             }.getOrElse { "\n업로드 등록 실패 · ${it.message}" }
             end("저장 완료 · $id$export$transfer\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
