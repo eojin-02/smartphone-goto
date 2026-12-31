@@ -23,6 +23,7 @@ import java.util.concurrent.Executor
 class FoldRawActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var shutter: Button
+    private val inputs = mutableListOf<android.view.View>()
     private var active: Shot? = null
 
     override fun onCreate(state: Bundle?) {
@@ -38,16 +39,58 @@ class FoldRawActivity : Activity() {
             setPadding(0, 24, 0, 24)
             box.addView(this)
         }
-        label("폴드6 · RAW10 50M + JPEG\n8160 × 6120   /   1/30초   /   ISO 50   /   자동 WB")
-        label("실험 모드 · 화면에 미리보기가 표시되지 않습니다. 밝은 색상 피사체를 향해 고정하세요.\n원본과 JPEG, JSON을 Download/SkyGoTo/50M에 저장합니다. 자동 업로드는 적용되지 않습니다.")
+        label("폴드6 · 50M RAW10 + JPEG\n8160 × 6120 · 자동 WB · 단일 촬영")
+        label("노출 시간 (초) · 최대 10초 시험")
+        val numeric = android.text.InputType.TYPE_CLASS_NUMBER
+        fun field(initial: String, type: Int) = EditText(this).apply {
+            inputType = type
+            setText(initial)
+            setSelectAllOnFocus(true)
+            inputs.add(this)
+            box.addView(this)
+        }
+        val seconds = field("0.033333333", numeric or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val presets = LinearLayout(this)
+        for ((name, value) in listOf("1/30초" to "0.033333333", "1초" to "1", "5초" to "5", "10초" to "10")) {
+            val choice = Button(this).apply {
+                text = name
+                setPadding(0, 0, 0, 0)
+                setOnClickListener { seconds.setText(value); seconds.error = null }
+            }
+            inputs.add(choice)
+            presets.addView(choice, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        box.addView(presets)
+        val range = runCatching {
+            getSystemService(CameraManager::class.java)!!.getCameraCharacteristics("0")[
+                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE]
+        }.getOrNull()
+        val minIso = range?.lower ?: 50
+        val maxIso = range?.upper ?: 50
+        label("ISO · $minIso ~ $maxIso")
+        val gain = field("50", numeric)
+        label("미리보기 없이 촬영합니다. 장노출은 어두운 곳에서 폰을 고정하세요.\nDownload/SkyGoTo/50M · 자동 업로드 제외")
         shutter = Button(this).apply {
             text = "50M 한 장 촬영"
             setOnClickListener {
                 if (active != null) return@setOnClickListener
                 if (Build.MODEL != "SM-F956N") return@setOnClickListener
+                val ns = FoldExposure.parse(seconds.text.toString())
+                if (ns == null) {
+                    seconds.error = "0.0001~10초를 입력하세요 (소수점 이하 최대 9자리)."
+                    seconds.requestFocus()
+                    return@setOnClickListener
+                }
+                val iso = gain.text.toString().toIntOrNull()
+                if (iso == null || iso !in minIso..maxIso) {
+                    gain.error = "ISO $minIso~$maxIso 사이 정수를 입력하세요."
+                    gain.requestFocus()
+                    return@setOnClickListener
+                }
+                inputs.forEach { it.isEnabled = false }
                 isEnabled = false
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val shot = Shot()
+                val shot = Shot(ns, iso)
                 active = shot
                 shot.start()
             }
@@ -65,7 +108,7 @@ class FoldRawActivity : Activity() {
         super.onPause()
     }
 
-    private inner class Shot {
+    private inner class Shot(val exposure: Long, val requestedIso: Int) {
         val thread = HandlerThread("FoldRaw10").apply { start() }
         val h = Handler(thread.looper)
         val readers = mutableListOf<ImageReader>()
@@ -78,7 +121,21 @@ class FoldRawActivity : Activity() {
         var phase = "카메라 연결"
         var previews = 0
         val manager = getSystemService(CameraManager::class.java)!!
-        val exposure = 33_333_333L
+        var submitted = 0L
+        var elapsed = 0L
+        val timeout = Runnable {
+            end("$phase 시간 초과 · 준비 $previews · RAW ${raw != null} · JPEG ${jpeg != null} · 결과 ${result != null}")
+        }
+        val tick = object : Runnable {
+            override fun run() {
+                if (done) return
+                val ms = SystemClock.elapsedRealtime() - submitted
+                val left = (exposure / 1_000_000 - ms + 999) / 1000
+                stage(if (left > 0) "예상 잔여 ${left}초 · ISO $requestedIso"
+                    else "촬영 결과 대기 · 요청 후 ${ms / 1000}초")
+                h.postDelayed(this, 1000)
+            }
+        }
         val w = 8160
         val height = 6120
         fun stage(value: String) {
@@ -96,6 +153,8 @@ class FoldRawActivity : Activity() {
         fun end(message: String) {
             if (done) return
             done = true
+            h.removeCallbacks(tick)
+            h.removeCallbacks(timeout)
             runCatching { session?.close() }
             runCatching { camera?.close() }
             raw?.close()
@@ -106,6 +165,7 @@ class FoldRawActivity : Activity() {
                 if (active === this) {
                     active = null
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    inputs.forEach { it.isEnabled = true }
                     shutter.isEnabled = true
                     status.text = message
                 }
@@ -114,7 +174,7 @@ class FoldRawActivity : Activity() {
 
         @android.annotation.SuppressLint("MissingPermission")
         fun start() {
-            h.postDelayed({ end("$phase 시간 초과 · 미리보기 $previews · RAW ${raw != null} · JPEG ${jpeg != null} · 결과 ${result != null}") }, 45000)
+            h.postDelayed(timeout, 45000)
             h.post { guard {
                 stage("카메라 #0 연결")
                 manager.openCamera("0", object : CameraDevice.StateCallback() {
@@ -144,8 +204,10 @@ class FoldRawActivity : Activity() {
             set(key("capturePhysicalId"), intArrayOf(56))
             set(CaptureRequest.Key(prefix + "samsungCamera", ByteArray::class.java), byteArrayOf(1))
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
-            set(CaptureRequest.SENSOR_SENSITIVITY, 50)
+            // Keep the proven 8-frame session warm-up independent of the still exposure.
+            val still = template == CameraDevice.TEMPLATE_STILL_CAPTURE
+            set(CaptureRequest.SENSOR_EXPOSURE_TIME, if (still) exposure else 33_333_333L)
+            set(CaptureRequest.SENSOR_SENSITIVITY, if (still) requestedIso else 50)
             set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
         }
 
@@ -188,6 +250,10 @@ class FoldRawActivity : Activity() {
                                             addTarget(sensor.surface)
                                             addTarget(photo.surface)
                                         }.build()
+                                        submitted = SystemClock.elapsedRealtime()
+                                        h.removeCallbacks(timeout)
+                                        h.postDelayed(timeout, 45_000L + exposure / 1_000_000)
+                                        h.post(tick)
                                         cs.capture(shot, object : CameraCaptureSession.CaptureCallback() {
                                             override fun onCaptureCompleted(c: CameraCaptureSession, req: CaptureRequest, t: TotalCaptureResult) =
                                                 guard { result = t; saveIfReady() }
@@ -208,6 +274,8 @@ class FoldRawActivity : Activity() {
             val a = raw ?: return
             val b = jpeg ?: return
             val t = result ?: return
+            h.removeCallbacks(tick)
+            elapsed = SystemClock.elapsedRealtime() - submitted
             stage("50M 데이터 검사")
             check(a.timestamp == b.timestamp && a.timestamp == t[CaptureResult.SENSOR_TIMESTAMP]) {
                 "시간 불일치 · RAW ${a.timestamp} JPEG ${b.timestamp} 센서 ${t[CaptureResult.SENSOR_TIMESTAMP]}"
@@ -226,6 +294,7 @@ class FoldRawActivity : Activity() {
             val gains = t[CaptureResult.COLOR_CORRECTION_GAINS]
             val actual = t[CaptureResult.SENSOR_EXPOSURE_TIME]
             val iso = t[CaptureResult.SENSOR_SENSITIVITY]
+            val matched = FoldExposure.matches(exposure, actual)
             val meta = linkedMapOf<String, Any?>(
                 "id" to id, "device" to Build.MODEL, "firmware" to Build.DISPLAY,
                 "cameraId" to "0", "width" to w, "height" to height, "format" to a.format,
@@ -233,7 +302,9 @@ class FoldRawActivity : Activity() {
                 "packedRowBytes" to w * 5 / 4, "sampleRange" to stats, "packingMax" to 1023,
                 "timestampNs" to a.timestamp, "jpegTimestampNs" to b.timestamp,
                 "sensorTimestampNs" to t[CaptureResult.SENSOR_TIMESTAMP],
-                "exposureNs" to actual, "iso" to iso, "requestedExposureNs" to exposure, "requestedIso" to 50,
+                "exposureNs" to actual, "iso" to iso, "requestedExposureNs" to exposure, "requestedIso" to requestedIso,
+                "captureElapsedMs" to elapsed, "exposureWithinOnePercent" to matched,
+                "frameDurationNs" to t[CaptureResult.SENSOR_FRAME_DURATION],
                 "cfa" to c[CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT],
                 "rawBinningFactorUsed" to t[CaptureResult.SENSOR_RAW_BINNING_FACTOR_USED],
                 "dynamicBlackLevel" to t[CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL],
@@ -279,7 +350,7 @@ class FoldRawActivity : Activity() {
                 pending.forEach { runCatching { cr.delete(it, null, null) } }
                 throw e
             }
-            end("저장 완료 · $id\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n센서 보고 ${actual} ns · ISO $iso")
+            end("저장 완료 · $id\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
         }
     }
 }
@@ -312,4 +383,16 @@ internal object Raw10Check {
         }
         return listOf(low, high)
     }
+}
+
+internal object FoldExposure {
+    fun parse(text: String): Long? {
+        val value = text.trim().replace(',', '.')
+        if (!Regex("""[0-9]{0,2}(?:[.][0-9]{1,9})?""").matches(value)) return null
+        return value.toBigDecimalOrNull()?.movePointRight(9)?.toLong()
+            ?.takeIf { it in 100_000L..10_000_000_000L }
+    }
+
+    fun matches(request: Long, actual: Long?) =
+        actual != null && actual in (request - request / 100)..(request + request / 100)
 }
