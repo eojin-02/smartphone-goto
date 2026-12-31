@@ -74,6 +74,12 @@ class FoldRawActivity : Activity() {
         label("ISO · $minIso ~ $maxIso")
         val gain = field("50", numeric)
         label("미리보기 없이 촬영합니다. 장노출은 어두운 곳에서 폰을 고정하세요.\nDownload/SkyGoTo/50M · 자동 업로드 제외")
+        val dng = CheckBox(this).apply {
+            text = "DNG 추가 저장 (실험용 · 약 100MB 추가)"
+            isChecked = true
+            inputs.add(this)
+            box.addView(this)
+        }
         shutter = Button(this).apply {
             text = "50M 한 장 촬영"
             setOnClickListener {
@@ -94,7 +100,7 @@ class FoldRawActivity : Activity() {
                 inputs.forEach { it.isEnabled = false }
                 isEnabled = false
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val shot = Shot(ns, iso)
+                val shot = Shot(ns, iso, dng.isChecked)
                 active = shot
                 shot.start()
             }
@@ -112,7 +118,7 @@ class FoldRawActivity : Activity() {
         super.onPause()
     }
 
-    private inner class Shot(val exposure: Long, val requestedIso: Int) {
+    private inner class Shot(val exposure: Long, val requestedIso: Int, val saveDng: Boolean) {
         val thread = HandlerThread("FoldRaw10").apply { start() }
         val h = Handler(thread.looper)
         val readers = mutableListOf<ImageReader>()
@@ -321,7 +327,7 @@ class FoldRawActivity : Activity() {
             stage("원본 · JPEG · JSON 저장")
             val cr = contentResolver
             val pending = mutableListOf<Uri>()
-            fun write(ext: String, mime: String, source: ByteBuffer): Uri {
+            fun store(ext: String, mime: String, size: Int, writer: (java.io.OutputStream) -> Unit): Uri {
                 val values = ContentValues().apply {
                     put("_display_name", "$id.$ext")
                     put("relative_path", "Download/SkyGoTo/50M")
@@ -330,8 +336,12 @@ class FoldRawActivity : Activity() {
                 }
                 val uri = checkNotNull(cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
                 pending.add(uri)
-                val size = source.remaining()
-                checkNotNull(cr.openOutputStream(uri)).use { stream ->
+                checkNotNull(cr.openOutputStream(uri)).use(writer)
+                check(cr.openFileDescriptor(uri, "r")?.use { it.statSize } == size.toLong()) { "$ext 길이 오류" }
+                return uri
+            }
+            fun write(ext: String, mime: String, source: ByteBuffer) =
+                store(ext, mime, source.remaining()) { stream ->
                     val buf = ByteArray(65536)
                     while (source.hasRemaining()) {
                         val len = minOf(source.remaining(), buf.size)
@@ -339,11 +349,8 @@ class FoldRawActivity : Activity() {
                         stream.write(buf, 0, len)
                     }
                 }
-                check(cr.openFileDescriptor(uri, "r")?.use { it.statSize } == size.toLong()) { "$ext 길이 오류" }
-                return uri
-            }
             try {
-                write("raw10", "application/octet-stream", data)
+                write("raw10", "application/octet-stream", data.duplicate())
                 val uri = write("jpg", "image/jpeg", jpg)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 checkNotNull(cr.openInputStream(uri)).use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -354,7 +361,22 @@ class FoldRawActivity : Activity() {
                 pending.forEach { runCatching { cr.delete(it, null, null) } }
                 throw e
             }
-            end("저장 완료 · $id\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
+            // A failed optional export must never roll back the three original files.
+            pending.clear()
+            val export = if (!saveDng) "" else try {
+                stage("원본 저장 완료 · DNG 변환 중")
+                val uri = store("dng", "image/x-adobe-dng", FoldDng.SIZE) { out ->
+                    FoldDng.write(out, data, stride, iso, actual,
+                        t[CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL],
+                        t[CaptureResult.SENSOR_NEUTRAL_COLOR_POINT]?.map { it.toDouble() }?.toDoubleArray())
+                }
+                check(cr.update(uri, ContentValues().apply { put("is_pending", 0) }, null, null) == 1)
+                "\nDNG 추가 저장 완료 · GBRG"
+            } catch (e: Exception) {
+                pending.forEach { runCatching { cr.delete(it, null, null) } }
+                "\nDNG 저장 실패 · 원본 유지 · ${e.message}"
+            }
+            end("저장 완료 · $id$export\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
         }
     }
 }
