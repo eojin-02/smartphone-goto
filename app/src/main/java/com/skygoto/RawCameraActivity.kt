@@ -1,6 +1,7 @@
 package com.skygoto
 
 import com.skygoto.core.data.DngUploadWorker
+import com.skygoto.core.vision.RawStarProbe
 import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
@@ -43,6 +44,7 @@ class RawCameraActivity : Activity() {
     private lateinit var frameTest: CheckBox
     private lateinit var burstTest: CheckBox
     private lateinit var autoUpload: CheckBox
+    private lateinit var starTest: CheckBox
     private lateinit var nrTest: CheckBox
     private val traces = mutableListOf<String>()
 
@@ -164,6 +166,10 @@ class RawCameraActivity : Activity() {
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SkyTiming", report))
                 }.show()
         }
+        starTest = CheckBox(this).apply {
+            text = "RAW 별 후보 및 이동량 진단 (촬영 지연 가능)"
+            developer.addView(this)
+        }
         nrTest = CheckBox(this).apply {
             text = "장노출 노이즈 감소 끄기 (NR OFF)"
             isEnabled = false
@@ -218,6 +224,7 @@ class RawCameraActivity : Activity() {
     private fun controls(ready: Boolean, busy: Boolean) {
         finder.state(ready, busy)
         val raw = ready && !busy && active?.output?.jpeg == false
+        starTest.isEnabled = raw
         autoUpload.isEnabled = raw
         burstTest.isEnabled = raw
         frameTest.isEnabled = raw && active?.canSetFrame == true
@@ -359,6 +366,7 @@ class RawCameraActivity : Activity() {
         var inFlight = false
         var uploadRaw = false
         val savedIds = mutableListOf<Long>()
+        var starProbe: RawStarProbe? = null
         var anyMismatch = false
         // Both callbacks run on the camera handler. Never assume which stream arrives first.
         val photos = mutableMapOf<Long, Pair<Image, Long>>()
@@ -450,6 +458,7 @@ class RawCameraActivity : Activity() {
                 status.text = "지원 범위 안의 ISO, 노출 시간과 1~100 사이의 장수를 입력하세요."
                 return
             }
+            val inspectStars = !output.jpeg && starTest.isChecked
             val upload = !output.jpeg && autoUpload.isChecked
             val useBurst = burstTest.isChecked && !output.jpeg && n >= 2 && ns >= 1_000_000_000L
             val forceFrame = frameTest.isChecked && canSetFrame && !output.jpeg
@@ -471,6 +480,7 @@ class RawCameraActivity : Activity() {
                 exposure = ns
                 total = n
                 saved = 0
+                starProbe = if (inspectStars) RawStarProbe() else null
                 savedIds.clear()
                 uploadRaw = upload
                 burst = useBurst
@@ -597,6 +607,8 @@ class RawCameraActivity : Activity() {
             ui { status.text = "사진 저장 중 · ${saved + 1}/$total" }
             val name = "Sky_${System.currentTimeMillis()}_${saved + 1}." + if (output.jpeg) "jpg" else "dng"
             try {
+                var analysisMs = 0L
+                var analysis = ""
                 pic.use {
                     check(it.timestamp == result[CaptureResult.SENSOR_TIMESTAMP]) { "센서 시간 불일치" }
                     val data = ContentValues().apply {
@@ -629,6 +641,19 @@ class RawCameraActivity : Activity() {
                         contentResolver.delete(uri, null, null)
                         throw e
                     }
+                    starProbe?.let { probe ->
+                        val before = elapsed()
+                        val summary = try {
+                            val plane = pic.planes[0]
+                            val buffer = plane.buffer.duplicate().apply { rewind() }
+                            probe.inspect(saved + 1, buffer, pic.width, pic.height, plane.rowStride,
+                                plane.pixelStride, exposure / 1e9, gain)
+                        } catch (e: Exception) {
+                            "별 진단 실패 · ${e.javaClass.simpleName}"
+                        }
+                        analysisMs = elapsed() - before
+                        analysis = "\n$summary · 분석 ${analysisMs}ms"
+                    }
                 }
                 saved++
                 val reported = result[CaptureResult.SENSOR_EXPOSURE_TIME]
@@ -641,7 +666,7 @@ class RawCameraActivity : Activity() {
                 trace("$saved/$total · 노출 ${reported?.div(1_000_000) ?: "-"} · NR ${result[CaptureResult.NOISE_REDUCTION_MODE] ?: "-"}" +
                     "\n프레임 보고 ${result[CaptureResult.SENSOR_FRAME_DURATION]?.div(1e6) ?: "-"} · ISO ${result[CaptureResult.SENSOR_SENSITIVITY]}" +
                     "\n요청 후 시작 콜백 ${startedMs ?: "-"} · 결과 $resultMs · 이미지 $imageMs" +
-                    "\n저장 ${done - saveStart} · ${if (burst) "누적" else "전체"} $done · 이전 노출 종료 후 간격 ${gap ?: "-"}")
+                    "\n저장 ${done - saveStart - analysisMs} · ${if (burst) "누적" else "전체"} $done · 이전 노출 종료 후 간격 ${gap ?: "-"}$analysis")
                 val mismatch = exposure >= 1_000_000_000L &&
                     (reported == null || kotlin.math.abs(reported - exposure) > exposure / 100)
                 anyMismatch = anyMismatch || mismatch
