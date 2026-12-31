@@ -1,6 +1,7 @@
 package com.skygoto
 
 import android.app.Activity
+import com.skygoto.core.data.DngUploadWorker
 import android.content.ContentValues
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
@@ -19,10 +20,11 @@ import com.google.gson.GsonBuilder
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 
-/** Firmware-specific single shot. Never send packed RAW10 through the DNG uploader. */
+/** Firmware-specific sequential capture. Never send packed RAW10 through the DNG uploader. */
 class FoldRawActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var shutter: Button
+    private lateinit var uploadOption: CheckBox
     private val inputs = mutableListOf<android.view.View>()
     private var active: Shot? = null
 
@@ -39,7 +41,7 @@ class FoldRawActivity : Activity() {
             setPadding(0, 24, 0, 24)
             box.addView(this)
         }
-        label("폴드6 · 50M RAW10 + JPEG\n8160 × 6120 · 자동 WB · 단일 촬영")
+        label("폴드6 · 50M RAW10 + JPEG\n8160 × 6120 · 자동 WB · 순차 촬영")
         label("노출 시간 (초) · 10초 초과는 실험용")
         val numeric = android.text.InputType.TYPE_CLASS_NUMBER
         fun field(initial: String, type: Int) = EditText(this).apply {
@@ -73,17 +75,30 @@ class FoldRawActivity : Activity() {
         val maxIso = range?.upper ?: 50
         label("ISO · $minIso ~ $maxIso")
         val gain = field("50", numeric)
-        label("미리보기 없이 촬영합니다. 장노출은 어두운 곳에서 폰을 고정하세요.\nDownload/SkyGoTo/50M · 자동 업로드 제외")
+        label("미리보기 없이 촬영합니다. 장노출은 어두운 곳에서 폰을 고정하세요.\nDownload/SkyGoTo/50M")
         val dng = CheckBox(this).apply {
             text = "DNG 추가 저장 (실험용 · 약 100MB 추가)"
             isChecked = true
             inputs.add(this)
             box.addView(this)
         }
+        label("촬영 장수 · 1~20장 · DNG 포함 시 장당 약 180MB")
+        val count = field("1", numeric)
+        val upload = CheckBox(this).apply {
+            text = "전체 촬영 완료 후 DNG만 서버 전송 (USB)"
+            isChecked = DngUploadWorker.prefs(context).getBoolean("enabled", false)
+            inputs.add(this)
+            box.addView(this)
+        }
+        uploadOption = upload
+        dng.setOnCheckedChangeListener { _, checked ->
+            if (!checked) upload.isChecked = false
+            upload.isEnabled = checked
+        }
         shutter = Button(this).apply {
-            text = "50M 한 장 촬영"
+            text = "50M 촬영 시작"
             setOnClickListener {
-                if (active != null) return@setOnClickListener
+                active?.let { it.cancel(); return@setOnClickListener }
                 if (Build.MODEL != "SM-F956N") return@setOnClickListener
                 val ns = FoldExposure.parse(seconds.text.toString())
                 if (ns == null) {
@@ -97,10 +112,20 @@ class FoldRawActivity : Activity() {
                     gain.requestFocus()
                     return@setOnClickListener
                 }
+                val total = count.text.toString().toIntOrNull()
+                if (total == null || total !in 1..20) {
+                    count.error = "1~20장을 입력하세요."
+                    return@setOnClickListener
+                }
+                val needed = total * (if (dng.isChecked) 190L else 90L) + 250L
+                if (Environment.getExternalStorageDirectory().usableSpace < needed * 1_000_000L) {
+                    status.text = "저장 공간 부족 · 약 ${needed}MB 필요"
+                    return@setOnClickListener
+                }
                 inputs.forEach { it.isEnabled = false }
-                isEnabled = false
+                text = "촬영 중단"
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val shot = Shot(ns, iso, dng.isChecked)
+                val shot = Shot(ns, iso, dng.isChecked, total, upload.isChecked)
                 active = shot
                 shot.start()
             }
@@ -118,7 +143,11 @@ class FoldRawActivity : Activity() {
         super.onPause()
     }
 
-    private inner class Shot(val exposure: Long, val requestedIso: Int, val saveDng: Boolean) {
+    private inner class Shot(val exposure: Long, val requestedIso: Int, val saveDng: Boolean, val total: Int, val upload: Boolean) {
+        val files = mutableListOf<Long>()
+        var saved = 0
+        @Volatile var cancelled = false
+        lateinit var nextShot: () -> Unit
         val thread = HandlerThread("FoldRaw10").apply { start() }
         val h = Handler(thread.looper)
         val readers = mutableListOf<ImageReader>()
@@ -150,7 +179,7 @@ class FoldRawActivity : Activity() {
         val height = 6120
         fun stage(value: String) {
             phase = value
-            runOnUiThread { if (active === this) status.text = value }
+            runOnUiThread { if (active === this) status.text = "${saved + 1}/$total · $value" }
         }
         fun guard(action: () -> Unit) {
             if (done) return
@@ -159,7 +188,7 @@ class FoldRawActivity : Activity() {
                 end("$phase 실패 · ${cause.javaClass.simpleName} ${cause.message.orEmpty()}")
             } catch (e: LinkageError) { end("삼성 출력 API 사용 불가 · ${e.message}") }
         }
-        fun cancel() { h.post { end("화면 전환으로 촬영 중단") } }
+        fun cancel() { cancelled = true; h.post { end("촬영 중단") } }
         fun end(message: String) {
             if (done) return
             done = true
@@ -177,7 +206,9 @@ class FoldRawActivity : Activity() {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     inputs.forEach { it.isEnabled = true }
                     shutter.isEnabled = true
-                    status.text = message
+                    shutter.text = "50M 촬영 시작"
+                    uploadOption.isEnabled = saveDng
+                    status.text = "원본 $saved/$total · DNG ${files.size}장\n$message"
                 }
             }
         }
@@ -260,16 +291,11 @@ class FoldRawActivity : Activity() {
                                             addTarget(sensor.surface)
                                             addTarget(photo.surface)
                                         }.build()
-                                        submitted = SystemClock.elapsedRealtime()
-                                        h.removeCallbacks(timeout)
-                                        h.postDelayed(timeout, 45_000L + exposure / 1_000_000)
-                                        h.post(tick)
-                                        cs.capture(shot, object : CameraCaptureSession.CaptureCallback() {
-                                            override fun onCaptureCompleted(c: CameraCaptureSession, req: CaptureRequest, t: TotalCaptureResult) =
-                                                guard { result = t; saveIfReady() }
-                                            override fun onCaptureFailed(c: CameraCaptureSession, req: CaptureRequest, f: CaptureFailure) =
-                                                end("50M 촬영 실패 · ${f.reason}")
-                                        }, h)
+                                        nextShot = {
+                                            if (cancelled) end("촬영 중단")
+                                            else submit(cs, shot)
+                                        }
+                                        nextShot()
                                     }
                                 }
                             }, h)
@@ -278,6 +304,19 @@ class FoldRawActivity : Activity() {
                 })
             config.sessionParameters = preview
             d.createCaptureSession(config)
+        }
+
+        fun submit(cs: CameraCaptureSession, shot: CaptureRequest) {
+            submitted = SystemClock.elapsedRealtime()
+            h.removeCallbacks(timeout)
+            h.postDelayed(timeout, 45_000L + exposure / 1_000_000)
+            h.post(tick)
+            cs.capture(shot, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(c: CameraCaptureSession, req: CaptureRequest, t: TotalCaptureResult) =
+                    guard { result = t; saveIfReady() }
+                override fun onCaptureFailed(c: CameraCaptureSession, req: CaptureRequest, f: CaptureFailure) =
+                    end("50M 촬영 실패 · ${f.reason}")
+            }, h)
         }
 
         fun saveIfReady() {
@@ -362,6 +401,7 @@ class FoldRawActivity : Activity() {
                 throw e
             }
             // A failed optional export must never roll back the three original files.
+            saved++
             pending.clear()
             val export = if (!saveDng) "" else try {
                 stage("원본 저장 완료 · DNG 변환 중")
@@ -371,12 +411,29 @@ class FoldRawActivity : Activity() {
                         t[CaptureResult.SENSOR_NEUTRAL_COLOR_POINT]?.map { it.toDouble() }?.toDoubleArray())
                 }
                 check(cr.update(uri, ContentValues().apply { put("is_pending", 0) }, null, null) == 1)
+                files.add(android.content.ContentUris.parseId(uri))
                 "\nDNG 추가 저장 완료 · GBRG"
             } catch (e: Exception) {
                 pending.forEach { runCatching { cr.delete(it, null, null) } }
                 "\nDNG 저장 실패 · 원본 유지 · ${e.message}"
             }
-            end("저장 완료 · $id$export\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
+            a.close()
+            b.close()
+            raw = null
+            jpeg = null
+            result = null
+            if (saveDng && files.size != saved) return end("$id$export · 연속촬영 중단")
+            if (cancelled) return end("촬영 중단")
+            if (saved < total) {
+                h.post { guard { nextShot() } }
+                return
+            }
+            val transfer = if (!upload) "" else runCatching {
+                check(files.size == total)
+                DngUploadWorker.enqueue(applicationContext, files.toLongArray(), downloads = true)
+                "\nDNG 전송 요청 · 일반 카메라 설정에서 최근 RAW 업로드 상태 확인"
+            }.getOrElse { "\n업로드 등록 실패 · ${it.message}" }
+            end("저장 완료 · $id$export$transfer\n8160×6120 · $bytes bytes · stride $stride\n마지막 행 포함 검사 통과 · ${stats.first()}~${stats.last()}\n요청 ${exposure / 1e9}초 · ISO $requestedIso\n보고 ${actual?.div(1e9) ?: "미확인"}초 · ISO ${iso ?: "미확인"}\n수신 ${elapsed}ms · ${if (matched) "노출 오차 1% 이내" else "노출 불일치 또는 미확인"}")
         }
     }
 }
